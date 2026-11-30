@@ -1,0 +1,117 @@
+import pg from 'pg';
+
+/** Authorized reads plus a single coordinate-free LISTEN connection. */
+export function createFanoutDb({
+  pool,
+  connectionString,
+  ssl = undefined,
+  Client = pg.Client,
+  onTopic,
+  log = () => {},
+  timers = { setTimeout, clearTimeout },
+} = {}) {
+  if (typeof pool?.query !== 'function' || typeof connectionString !== 'string')
+    throw new Error('Invalid fan-out database configuration.');
+  let listener = null;
+  let listening = false;
+  let attempts = 0;
+  let reconnectTimer = null;
+  let lastNotifyAt = 0;
+  let closed = false;
+
+  const authorize = async (topic, claims) => {
+    const { rows } = await pool.query(
+      'select safebus_private.tracking_fanout_authorize($1, $2::jsonb) as grant',
+      [topic, JSON.stringify(claims)],
+    );
+    return rows[0]?.grant ?? null;
+  };
+
+  const load = async (topic, claims) => {
+    const { rows } = await pool.query(
+      'select safebus_private.tracking_fanout_snapshot($1, $2::jsonb) as state',
+      [topic, JSON.stringify(claims)],
+    );
+    return rows[0]?.state ?? null;
+  };
+
+  const scheduleReconnect = () => {
+    if (closed || reconnectTimer !== null) return;
+    attempts += 1;
+    const delay = Math.min(30000, 500 * 2 ** Math.min(attempts, 6));
+    reconnectTimer = timers.setTimeout(connect, delay + Math.floor(Math.random() * 500));
+    if (typeof reconnectTimer?.unref === 'function') reconnectTimer.unref();
+  };
+
+  const connect = async () => {
+    if (closed) return;
+    if (reconnectTimer !== null) {
+      timers.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const client = new Client({ connectionString, ssl, application_name: 'safebus-tracking-fanout' });
+    listener = client;
+    client.on('notification', (message) => {
+      lastNotifyAt = Date.now();
+      if (message.channel === 'safebus_tracking' && typeof message.payload === 'string')
+        onTopic?.(message.payload);
+    });
+    client.on('error', () => {
+      listening = false;
+      if (listener === client) listener = null;
+      scheduleReconnect();
+    });
+    client.on('end', () => {
+      listening = false;
+      if (listener === client) listener = null;
+      scheduleReconnect();
+    });
+    try {
+      await client.connect();
+      await client.query('listen safebus_tracking');
+      listening = true;
+      attempts = 0;
+    } catch {
+      listening = false;
+      try {
+        await client.end();
+      } catch {
+        // The error handler already scheduled the retry.
+      }
+    }
+  };
+
+  const start = () => {
+    closed = false;
+    void connect();
+  };
+
+  const close = async () => {
+    closed = true;
+    if (reconnectTimer !== null) timers.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    const client = listener;
+    listener = null;
+    listening = false;
+    if (client) {
+      try {
+        await client.end();
+      } catch {
+        // Already closed.
+      }
+    }
+    log('fanout listener closed');
+  };
+
+  return {
+    authorize,
+    load,
+    start,
+    close,
+    health: () => ({
+      listening,
+      lastNotifyAt: lastNotifyAt === 0 ? null : new Date(lastNotifyAt).toISOString(),
+      listenerAttempts: attempts,
+    }),
+  };
+}

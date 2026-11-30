@@ -1,3 +1,12 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useAuth } from '@/contexts/useAuth';
+import { supabase } from '@/lib/supabase';
+import {
+  TRACKING_FANOUT_ENABLED,
+  mergeFanoutSnapshot,
+  runTrackingFanout,
+  type FanoutSnapshot,
+} from '@/lib/trackingFanout';
 import { useVerifiedGuardianData } from '@/hooks/useVerifiedGuardianData';
 import type { TrackingConnectionState } from '@/hooks/useTrackingInvalidations';
 import { fetchGuardianLiveBusLocations } from '@/services/guardianLiveBusLocationService';
@@ -16,24 +25,74 @@ export interface UseGuardianLiveBusLocationsResult {
   refresh: () => void;
 }
 
+function useTrackingFanoutSnapshots(topics: readonly string[], enabled: boolean) {
+  const { user } = useAuth();
+  const [snapshots, setSnapshots] = useState<Map<string, FanoutSnapshot>>(() => new Map());
+  const [state, setState] = useState<TrackingConnectionState>('connecting');
+  const topicKey = JSON.stringify([...topics].sort());
+  const userId = user?.id ?? null;
+  useEffect(() => {
+    const selected = JSON.parse(topicKey) as string[];
+    if (!enabled || !userId || !supabase || selected.length === 0) {
+      setSnapshots(new Map());
+      setState('unavailable');
+      return;
+    }
+    const client = supabase;
+    const controller = new AbortController();
+    void runTrackingFanout({
+      topics: selected,
+      signal: controller.signal,
+      getAccessToken: async () =>
+        (await client.auth.getSession()).data.session?.access_token ?? null,
+      handlers: {
+        onSnapshot: (snapshot) =>
+          setSnapshots((previous) => {
+            const next = new Map(previous);
+            next.set(snapshot.topic, snapshot);
+            return next;
+          }),
+        onState: setState,
+        onFallback: () => setState('reconnecting'),
+      },
+    });
+    return () => controller.abort();
+  }, [enabled, userId, topicKey]);
+  return { snapshots, state };
+}
+
 /** Poll the scoped RPC and revalidate on private tracking invalidations. */
 export function useGuardianLiveBusLocations(
   sharedTopics: readonly string[] = [],
   surface: 'summary' | 'map' = 'summary',
 ): UseGuardianLiveBusLocationsResult {
+  const fanout = TRACKING_FANOUT_ENABLED && surface === 'map';
+  const streamed = useTrackingFanoutSnapshots(sharedTopics, fanout);
+  const streamHealthy = fanout && streamed.state === 'connected';
+  const intervals = {
+    intervalMs: surface === 'map' ? 15_000 : 30_000,
+    liveMinIntervalMs: surface === 'map' ? 3_000 : 30_000,
+  };
   const result = useVerifiedGuardianData(fetchGuardianLiveBusLocations, surface, {
     sharedTopics: surface === 'map' ? sharedTopics : [],
-    intervalMs: surface === 'map' ? 15_000 : 30_000,
+    ...intervals,
+    ...(streamHealthy ? { intervalMs: 60_000, liveMinIntervalMs: 60_000 } : {}),
     jitterMs: surface === 'map' ? 0 : 5_000,
-    liveMinIntervalMs: surface === 'map' ? 3_000 : 30_000,
     maxRetryMs: surface === 'map' ? 15_000 : 120_000,
     throttleLocationOnly: true,
   });
+  const state = useMemo<GuardianLiveBusLocationsLoadState>(() => {
+    if (result.state.kind !== 'ready') return result.state;
+    let locations = result.state.data;
+    for (const snapshot of streamed.snapshots.values())
+      locations = mergeFanoutSnapshot(locations, snapshot);
+    return { kind: 'ready', locations };
+  }, [result.state, streamed.snapshots]);
   return {
     ...result,
-    state:
-      result.state.kind === 'ready'
-        ? { kind: 'ready', locations: result.state.data }
-        : result.state,
+    state,
+    connectionState:
+      fanout && streamed.state === 'connected' ? 'connected' : result.connectionState,
   };
 }
+
