@@ -59,8 +59,8 @@ updates. The model reports home traffic separately; map/fallback traffic is an
 alternative page mix. See [implementation, release and limits](../qa/guardian-home-fleet-refresh-2026-11-10.md).
 Read-only production inspection on November 15 verified the async queue is active:
 its dispatcher runs every second with 10 trip visits and a 250-message budget.
-Those conservative defaults are not 10,000-bus qualification. GPS history is removed;
-updates replace the latest position. See the [tracking efficiency design and acceptance](../qa/tracking-refresh-efficiency-2026-11-15.md).
+Those conservative defaults are not 10,000-bus qualification. The model keeps only
+the latest position; continuous GPS history is not part of the target. See the [tracking efficiency design and acceptance](../qa/tracking-refresh-efficiency-2026-11-15.md).
 PR #453 is merged and website release 43703897891 succeeded. It separates
 selected-map stop reads from ordinary position hints and releases tracking channels
 while hidden/offline. Existing Android installations need a separate update.
@@ -132,7 +132,7 @@ and downsampling remain separate work.
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | New GPS events                                          | 10,000 / 5 = **2,000 events/second**                                                          |
 | GPS update volume per operating day                     | 10,000 × 8 × 3,600 / 5 = **57.6 million events**                                              |
-| Historical 30-day volume sensitivity (not stored)       | **1.728 billion update events**; production GPS history was removed; this is not retained rows |
+| Historical 30-day volume sensitivity (not stored)       | **1.728 billion update events**; the model does not retain GPS history |
 | Guardian polling calls                                  | 88,000 × 2 / 15 = **11,733.33 calls/second**                                                  |
 | Admin calls                                             | 2,000 × 2 / 15 = **266.67 calls/second**                                                      |
 | Login burst                                             | 10,000 / 60 = **166.67 requests/second**                                                      |
