@@ -8,8 +8,8 @@ Status: **local implementation and local measurements complete; hosted 10,000-bu
 ## 0. First checkpoint
 
 - Main SHA: `3d05b52875f613eb331a353f79ef90b31dbd86c3`.
-- Confirmed bottlenecks: per-viewer Realtime invalidation plus 3-second
-  re-query; no shared live state; two queue inserts and two `last_seen` updates
+- Confirmed bottlenecks: per-viewer Realtime invalidation plus a 3-second
+  live re-query (now 5-second Android collection); no shared live state; two queue inserts and two `last_seen` updates
   per accepted fix; Free-tier 1.6 GB database against a 500 MB limit.
 - Reusable work: `apps/tracking-receiver` and `safebus_gps_receiver`; the
   `can_receive_bus_tracking` policy in
@@ -29,10 +29,15 @@ bus state per cadence and delivers it to every guardian watching that bus. Do
 not send per-guardian fan-out through Supabase Realtime or Edge. The measured
 core sustains 500,000 subscribers and 100,000 deliveries/second at a 5-second
 cadence on one Node process, while the production-shaped write path sustains
-5,000 updates/second with 100% reconciliation. The lowest credible cost is the
-existing Supabase Pro control plane plus Fly.io Toronto fan-out machines:
-about **CAD 925 / 2,405 / 4,224 per month** at 500 / 5,000 / 10,000 buses under
-the stated peak duty cycle.
+5,000 updates/second with 100% reconciliation. Those are local measurements.
+
+The owner declined a paid Supabase plan. On Free, the storage, egress,
+connection and message ceilings block a 10,000-bus live fleet with 10,000+
+simultaneous guardians. This branch therefore implements the lightest credible
+Free-tier path: a 5-second Android cadence, prepared latest-position-only
+storage, one shared hint per bus, and polling fallback. The CAD table is a
+reference, not an approval request. The next decision is pilot scope or a
+capacity path outside Free.
 
 ## 2. Diagnosis from the code
 
