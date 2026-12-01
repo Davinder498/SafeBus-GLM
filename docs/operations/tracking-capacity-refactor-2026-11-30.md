@@ -255,6 +255,9 @@ in live scope or capacity outside the Free plan. No paid capacity was started.
 
 ## 6. Cost table (CAD/month, dated 2026-11-30)
 
+This table is a **reference only**. It is not an approval request. The owner has
+declined a paid Supabase plan; no line item below is authorised or started.
+
 FX: **1.4247 CAD per USD**, Bank of Canada `FXUSDCAD`, 2026-11-27.
 Run `node scripts/tracking-capacity-cost.mjs` to reproduce.
 
@@ -367,20 +370,19 @@ and drops only its own `trips`, `devices`, `state`, `current`, `queue1` and
 
 ## 9. Blockers and exact approvals
 
-1. **Supabase plan and compute (new spend).** The organisation is on Free and
-   the original project is about 1.6 GB against a 500 MB limit. A valid
-   10,000-bus target needs Pro (US$25/month) plus at least Medium/Large compute
-   (US$60–110/month). **Approval needed:** authorise the Pro upgrade and the
-   compute add-on for the production project, or name an existing paid target.
-2. **Fan-out hosting (new spend).** The service needs at least two
-   `performance-2x` Fly machines in `yyz` (about US$264/month for four HA
-   machines). **Approval needed:** authorise Fly.io Toronto machines, or name an
-   already-approved host with long-lived SSE support.
+1. **Free-plan ceiling (no spend authorised).** The owner declined a paid
+   Supabase plan. The project is about 1.6 GB against a 500 MB limit, and the
+   Free plan also caps egress at 5 GB/month, Realtime at 200 concurrent
+   connections and 2M messages/month. **No paid Supabase upgrade is requested.**
+   The business decision is either a Free-tier pilot scope or a capacity path
+   outside Supabase. Code cannot remove these ceilings.
+2. **Fan-out hosting.** The coalescing service is implemented and tested
+   locally. It is not deployed. A paid Fly.io host is not authorised, so the
+   existing RPC polling path remains the only hosted path.
 3. **Isolated 10,000-bus / 500,000-socket run.** No approved staging capacity is
-   available. **Approval needed:** authorise a bounded isolated target (for
-   example the existing Recovery project with synthetic data and external
-   delivery disabled) and a load-generator budget. The local run is the highest
-   measured result until then.
+   available on the Free plan. **No approval is requested for paid load
+   generation.** The local run is the highest measured result until an approved
+   isolated target exists.
 4. **Protected migration release.** The pending migration is prepared, not
    installed. **Approval needed:** schedule the reviewed release and rollback
    rehearsal. Do not apply it directly to production outside the protected
