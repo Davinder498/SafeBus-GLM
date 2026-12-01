@@ -45,24 +45,24 @@ test('planning target reflects the requested fleet, registered accounts, tenants
 
 test('calculations include current GPS cadence, polling, invalidations and tenant skew', () => {
   const peak = estimateScenario(workload, 'peak');
-  near(peak.workItemsPerSecond.gps, 10000 / 3);
-  assert.equal(peak.gpsUpdatesPerOperatingDay, 96000000);
+  near(peak.workItemsPerSecond.gps, 10000 / 5);
+  assert.equal(peak.gpsUpdatesPerOperatingDay, 57600000);
   assert.equal(Object.hasOwn(peak, 'rawHistoryEventsAtDraftRetention'), false);
   near(peak.workItemsPerSecond.guardianRead, (88000 * 2) / 15);
-  near(peak.realtimeInvalidationsPerSecondUncoalesced, 88000 / 3);
-  near(peak.guardianReadsPerSecondWithUncoalescedInvalidations, 70400);
-  near(peak.guardianMapReadsPerSecondWithLocationHints, 35200);
+  near(peak.realtimeInvalidationsPerSecondUncoalesced, 88000 / 5);
+  near(peak.guardianReadsPerSecondWithUncoalescedInvalidations, 46933.333333333336);
+  near(peak.guardianMapReadsPerSecondWithLocationHints, 23466.666666666668);
   near(peak.workItemsPerSecond.adminRead, (2000 * 2) / 15);
-  near(peak.hottestTenantGpsEventsPerSecond, 2000 / 3);
-  near(peak.baselineWorkItemsPerSecond, 22167);
-  near(estimateScenario(small(), 'pilot').hottestTenantGpsEventsPerSecond, 1);
+  near(peak.hottestTenantGpsEventsPerSecond, 2000 / 5);
+  near(peak.baselineWorkItemsPerSecond, 20833.666666666664);
+  near(estimateScenario(small(), 'pilot').hottestTenantGpsEventsPerSecond, 0.6);
 });
 
 test('reconnect estimates account for captured offline fixes and extra recovery arrivals', () => {
   const result = estimateScenario(workload, 'reconnect');
-  assert.equal(result.reconnectBacklogEvents, 1500000);
-  assert.equal(result.workItemsPerSecond.catchUp, 5000);
-  near(result.baselineWorkItemsPerSecond, 27167);
+  assert.equal(result.reconnectBacklogEvents, 900000);
+  assert.equal(result.workItemsPerSecond.catchUp, 3000);
+  near(result.baselineWorkItemsPerSecond, 23833.666666666664);
   near(result.reconnectJoinsPerSecondIfAllUsersRejoin, 100000 / 300);
 });
 
@@ -118,7 +118,7 @@ test('planning reports remain estimates without capacity or hosted security cert
   assert.equal(report.applicationCapacityVerified, false);
   assert.equal(report.hostedAuthRlsVerified, false);
   const sampled = sampledRates(workload, 'peak', 0.01);
-  near(sampled.gps, 100 / 3);
+  near(sampled.gps, 100 / 5);
   assert.throws(() => sampledRates(workload, 'peak', Infinity));
 });
 
@@ -141,7 +141,7 @@ test('viewer-mix samples preserve dispatcher and reconnect rates alongside notif
     near(light[kind], historical[kind]);
     near(noViewers[kind], historical[kind]);
   }
-  near(light.guardianMapPosition, (50_000 / 3) * 0.004);
+  near(light.guardianMapPosition, (50_000 / 5) * 0.004);
   near(light.guardianMapDetail, (50_000 / 15) * 0.004);
   near(light.guardianSummary, ((50_000 * 2) / 30) * 0.004);
   near(light.notification, ((500_000 * 2 * 3) / 900) * 0.004);
@@ -160,7 +160,7 @@ test('local CLI delivers a bounded sample of the current viewer mix', () => {
   assert.equal(report.generatorPassed, true);
   assert.equal(report.applicationCapacityVerified, false);
   assert.equal(report.providerDeliveriesTested, false);
-  assert.equal(report.fixtureReceived.guardianMapPosition, 16);
+  assert.equal(report.fixtureReceived.guardianMapPosition, 10);
   assert.equal(report.fixtureReceived.guardianMapDetail, 3);
   assert.equal(report.fixtureReceived.guardianSummary, 3);
   assert.equal(report.fixtureReceived.notification, 3);
@@ -183,7 +183,7 @@ test('local generator enforces duration, rate, request count, in-flight and targ
 test('healthy local arrivals are fully accounted for and do not become application capacity evidence', async () => {
   const result = await runLocalSimulation(small(), { scale: 1, durationMs: 750 });
   assert.equal(result.generatorPassed, true);
-  assert.equal(result.totals.planned, 5);
+  assert.equal(result.totals.planned, 4);
   assert.equal(result.totals.sent, result.totals.accepted);
   assert.equal(result.totals.unsent + result.totals.clientErrors + result.totals.rejected, 0);
   assert.deepEqual(result.scheduled, result.offered);
@@ -284,7 +284,7 @@ test('local CLI ignores database configuration and ambient HTTP proxy settings',
 test('5,000-bus stage and home traffic are modeled without claiming qualification', async () => {
   const mid = estimateScenario(workload, 'fleet5000');
   assert.equal(mid.population.buses, 5000);
-  near(mid.workItemsPerSecond.gps, 5000 / 3);
+  near(mid.workItemsPerSecond.gps, 5000 / 5);
   near(mid.guardianHomeReadsPerSecondIfAllGuardiansOnHome, (44500 * 2) / 30);
   const peak = estimateScenario(workload, 'peak');
   near(peak.guardianHomeReadsPerSecondIfAllGuardiansOnHome, (88000 * 2) / 30);
@@ -316,11 +316,11 @@ test('viewer mixes preserve notification demand at 500, 5000 and 10000 buses', (
         row.notificationChannelDeliveriesPerSecond,
         none.notificationChannelDeliveriesPerSecond,
       );
-      near(row.gpsUpdatesPerSecond, buses / 3);
+      near(row.gpsUpdatesPerSecond, buses / 5);
     }
     near(
       group.find((row) => row.mix === 'all_on_map').guardianRpcsPerSecond.total,
-      buses * 50 * (1 / 3 + 1 / 15),
+      buses * 50 * (1 / 5 + 1 / 15),
     );
     near(
       group.find((row) => row.mix === 'all_on_summary').guardianRpcsPerSecond.total,
@@ -328,8 +328,8 @@ test('viewer mixes preserve notification demand at 500, 5000 and 10000 buses', (
     );
   }
   const light = rows.find((row) => row.buses === 10000 && row.mix === 'light_viewing');
-  near(light.guardianRpcsPerSecond.total, 23333.33333333333);
-  assert.equal(light.reconnectBacklogEvents, 1500000);
+  near(light.guardianRpcsPerSecond.total, 16666.666666666668);
+  assert.equal(light.reconnectBacklogEvents, 900000);
   assert.equal(planningReport(workload).viewerSensitivity.length, 15);
 });
 
