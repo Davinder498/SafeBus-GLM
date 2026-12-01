@@ -214,6 +214,45 @@ the socket path still needs an isolated staging run.
   cross-region latency.
 - They do not prove queue/history recovery or a rolling restart wave.
 
+### 5.3 Free-tier direction (owner, 2026-11-30)
+
+The owner does not approve a paid Supabase plan. The existing project remains
+the only database and must carry the app.
+
+What changed in this branch for the free-tier path:
+
+- Android active-trip cadence is now **5 seconds**, not 3 seconds. At 10,000
+  active buses this cuts GPS uploads, RPC calls, queue rows, and current-location
+  writes from 3,333/s to 2,000/s, a 40% reduction. It also matches the capacity
+  contract.
+- The shared bus hint remains one invalidation per bus, not one per guardian.
+- The web client keeps the 15-second verified read and 3-second minimum only
+  while shared hints arrive; polling remains the fallback.
+- `supabase/migrations/pending/20261109214533_remove_gps_history.sql` is the
+  reviewed change that stops continuous GPS history growth and keeps only the
+  latest live position plus the device cursor. It is **prepared, not installed**.
+
+Hard Free-plan ceilings that code cannot change:
+
+| Limit | Free plan | What 10,000 live buses needs |
+| --- | ---: | ---: |
+| Database size | 500 MB | 10,000 latest rows fit; continuous history does not |
+| Egress | 5 GB/month | Tens of GB/day for live maps |
+| Realtime concurrent connections | 200 | 10,000+ guardians |
+| Realtime messages | 2,000,000/month | Tens of millions/day at fleet scale |
+| Compute | Shared | 2,000 GPS writes/s plus guardian reads |
+
+At 2,000 writes/s, the fleet produces 172.8 million accepted fixes per day.
+Even with latest-position-only storage, that write rate and the guardian read
+rate exceed the shared Free-plan compute and egress budgets. The 1.6 GB current
+database also exceeds the 500 MB storage ceiling before any new live traffic.
+
+Honest result: the app can be made much lighter, and a **pilot** of a few hundred
+buses with a limited number of concurrent viewers is credible on the existing
+project. A 10,000-bus live fleet with 10,000+ simultaneous guardians is **not**
+credible on Supabase Free. Reaching that target needs either a large reduction
+in live scope or capacity outside the Free plan. No paid capacity was started.
+
 ## 6. Cost table (CAD/month, dated 2026-11-30)
 
 FX: **1.4247 CAD per USD**, Bank of Canada `FXUSDCAD`, 2026-11-27.
