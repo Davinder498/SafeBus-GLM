@@ -426,28 +426,50 @@ hosted read-only credential was not available in this workspace.
 The cleanup job was changed earlier to a 5,000-row batch with an 8-second
 statement timeout. On a 1.54 GiB table with continuous inserts, that batch can
 time out; the transaction rolls back and the cursor does not advance, so each
-minute retries the same range. The result is zero cleanup progress.
+minute retries the same range. The result is zero cleanup progress. The oldest
+5,000 production rows sampled were all from
+`safebus-push-notification-dispatcher`, but the earlier patch filtered only the
+tracking jobs. That job was therefore never eligible for cleanup.
 
 Prepared, independently reviewable fix:
 `supabase/migrations/pending/20261130140000_cron_history_bounded_cleanup.sql`.
 It uses a 500-row batch, a 2-second schedule, a 2-second statement timeout and a
-100 ms lock timeout. It preserves 48 hours of completed runs, running rows,
-unrelated jobs, grants and indexes. It advances over unrelated rows.
+100 ms lock timeout. It preserves running rows, unrelated jobs, grants and
+indexes. It advances over unrelated rows. Retention is split by job:
 
-Rehearsal (`ROWS=200000 node scripts/rehearse-cron-history-cleanup.mjs`):
-old 5,000 batch p95 72 ms per call; new 500 batch p95 51 ms per call. Deleting
-all 200,000 rows left the table at 19,513,344 bytes; `VACUUM FULL` reduced it to
-24,576 bytes. The scheduled function stops growth and frees pages, but it does
-**not** return disk. Disk reclamation is a separate reviewed `VACUUM FULL` or
-`pg_repack` change.
+| Job family                                                  | Retention | Rationale                                                                                                                                                                                   |
+| ----------------------------------------------------------- | --------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `safebus-push-notification-dispatcher`                      |    7 days | Oldest sampled rows; 20-second cadence; notification terminal records keep their separate 90-day policy. Seven days covers a delivery incident without retaining months of scheduler noise. |
+| Tracking dispatcher, invalidation history and shared shards |  48 hours | Operational restart/ETA diagnosis only; unchanged from the reviewed tracking policy.                                                                                                        |
 
-Current growth is about 2 rows/second (dispatcher plus active shared shard) =
-172,800/day. The historical sixteen-shard rate was about 17 rows/second =
-1,468,800/day. At 500 rows every 2 seconds the deletion ceiling is 21.6
-million rows/day.
+At 20-second push cadence, 7 days retains about 30,240 push rows. At 2
+tracking rows/second, 48 hours retains about 345,600 tracking rows. The combined
+steady state is about 376,000 rows, roughly 37 MB at the measured 97 bytes/row;
+this is a sizing estimate, not a production measurement.
 
-Required approval: apply the deletion/schedule migration, then separately
-approve disk reclamation. No production write or vacuum was performed.
+Rehearsal (`node scripts/rehearse-cron-history-cleanup.mjs`, PGlite PostgreSQL
+18 WASM; relative batch behavior, not hosted latency):
+
+- Synthetic table: 225,002 rows, including 120,000 old push rows, 25,000 recent
+  push rows, 60,000 old tracking rows, 10,000 recent tracking rows, one running
+  row per job and 10,000 unrelated old rows.
+- Removed 180,000 eligible rows in 410 calls: p50 2.36 ms, p95 3.32 ms, max
+  32.19 ms per call. Total 17.4 s.
+- Kept every recent row, both running rows and every unrelated row.
+- A second sweep after inserting 5,000 old and 5,000 recent push rows removed
+  exactly the old rows in 142 calls (p95 2.28 ms) and kept the recent rows.
+- Measured 9,048 rows/s overall. That is about 4,524× the current 2 rows/s
+  generation rate and 532× the historical 17 rows/s rate. At 500 rows every 2
+  seconds the theoretical ceiling is 21.6 million rows/day.
+- The table was 21,938,176 bytes before and after `DELETE`; `VACUUM FULL`
+  reduced it to 4,931,584 bytes. The scheduled function stops growth but does
+  **not** return disk. Disk reclamation is a separate reviewed `VACUUM FULL` or
+  `pg_repack` change.
+
+Required approval: merge the reviewed change, rehearse and install it through
+`release-operational-fix.yml` with `milestone=cron_history_storage`, then
+separately approve disk reclamation. No production write or vacuum was
+performed.
 
 ### 11.2 Relay correctness repairs
 
@@ -457,11 +479,32 @@ Local tests now prove:
 - an equal-version position change is delivered, not discarded as stale;
 - `reconcileAll()` reloads a committed position whose wake-up was lost;
 - a revoked viewer receives no later update;
-- a listener reconnect invokes reconciliation exactly once.
+- a listener reconnect invokes reconciliation exactly once;
+- a database-stale marker cannot be revived by a cached fresh fan-out snapshot,
+  including when both carry the same three-minute-old `recordedAt`;
+- an older stale marker still clears cached coordinates rather than leaving a
+  fresh-looking position on screen.
 
 The snapshot version now uses the database write time (`updated_at` in
 microseconds) rather than only `recorded_at` milliseconds. This prevents a
 same-millisecond or out-of-order device timestamp from pinning the version.
+
+`scripts/lib/tracking-relay-rehearsal.mjs` reuses the existing LISTEN receiver
+(`apps/tracking-fanout/db.mjs`), the coalescing core and the SSE server. Its
+bounded local run used 10 synthetic buses and 50 concurrent viewers per bus
+(500 streams). In 3.7 s it proved:
+
+- initial snapshots and two coalesced update rounds reached all 500 viewers;
+- a committed position whose NOTIFY was withheld was recovered by
+  `reconcileTopic`;
+- a receiver disconnect and reconnect recovered the latest committed position;
+- a revoked bus sent `fallback: unauthorized` and received no later position;
+- every non-revoked bus's final viewer sequence, latitude and longitude matched
+  its last accepted synthetic commit exactly.
+
+Command: `pnpm capacity:relay`. This is local synthetic evidence, not a Recovery
+or production run. The 500-viewer result is 0.1% of the 500,000 target; it does
+not prove fleet-scale socket capacity.
 
 ### 11.3 Guardian fallback demand during a relay outage
 
@@ -478,7 +521,24 @@ With the stream healthy, the interval is 60 seconds: 167/s at 10,000 viewers and
 be capacity-limited; per-viewer polling cannot be the steady-state answer at
 fleet scale.
 
-### 11.4 Re-run fan-out measurements after the repairs
+### 11.4 Recovery execution status
+
+The local relay run is not a Recovery run. This workspace has no
+`SAFEBUS_CAPACITY_DATABASE_URL`, `SAFEBUS_CAPACITY_AUTH_SECRET` or
+`SAFEBUS_CAPACITY_PUBLISHABLE_KEY`, and the GitHub token cannot read or dispatch
+Actions (`403 Resource not accessible by personal access token`). The existing
+protected Recovery workflows also have no relay profile; `combined-10` exercises
+the GPS/RPC path, not the fan-out receiver.
+
+To execute the same 10-bus × 50-viewer relay rehearsal on Recovery, an owner or
+authorized reviewer must approve a reviewed change that adds a
+`capacity/recovery-relay-*` profile to `run-recovery-candidate.yml`, merge it to
+`main`, then dispatch it with the exact candidate SHA and approve the
+`recovery-capacity` environment. That is a non-production Recovery action, not a
+production deployment. Until it runs, the highest measured relay result remains
+500 local synthetic viewers.
+
+### 11.5 Re-run fan-out measurements after the repairs
 
 Local in-process core only, synthetic state, 5-second cadence:
 
@@ -493,7 +553,7 @@ These are not TCP/TLS socket, database-egress or 60-minute results. The 500,000
 subscriber run used one Node process and no real guardian sessions. Raw output:
 [`evidence/tracking-fanout-local-2026-11-30.json`](evidence/tracking-fanout-local-2026-11-30.json).
 
-### 11.5 Free-tier implication of the 10,000-guardian interpretation
+### 11.6 Free-tier implication of the 10,000-guardian interpretation
 
 A 10,000-bus, 10,000-guardian fleet is one viewer per bus, not 500,000. It still
 needs 2,000 shared bus reads per second at a 5-second cadence. At an assumed

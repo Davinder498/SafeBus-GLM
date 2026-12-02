@@ -98,6 +98,43 @@ describe('merging shared state', () => {
     expect(stale[0].locationState).toBe('stale');
     expect(stale[0].latitude).toBeNull();
   });
+
+  it('does not let cached fresh coordinates revive a database-stale position', () => {
+    const cachedAt = '2026-11-30T12:00:00.000Z';
+    const stale = {
+      ...base,
+      locationState: 'stale' as const,
+      latitude: null,
+      longitude: null,
+      locationRecordedAt: cachedAt,
+      locationAgeSeconds: 180,
+    };
+    const merged = mergeFanoutSnapshot(
+      [stale],
+      snapshot({ recordedAt: cachedAt }),
+      Date.parse('2026-11-30T12:03:00.000Z'),
+    );
+    expect(merged[0]).toMatchObject({
+      locationState: 'stale',
+      latitude: null,
+      longitude: null,
+      locationAgeSeconds: 180,
+    });
+  });
+
+  it('applies a stale marker even when its sample is older than cached coordinates', () => {
+    const merged = mergeFanoutSnapshot(
+      [base],
+      snapshot({ recordedAt: '2026-11-30T11:59:00.000Z', locationState: 'stale' }),
+      Date.parse('2026-11-30T12:03:00.000Z'),
+    );
+    expect(merged[0]).toMatchObject({
+      locationState: 'stale',
+      latitude: null,
+      longitude: null,
+      locationAgeSeconds: 180,
+    });
+  });
 });
 
 describe('stream transport', () => {

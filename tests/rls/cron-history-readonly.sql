@@ -12,7 +12,8 @@ select
   count(*) as total_rows,
   count(*) filter (where end_time is null) as running_rows,
   count(*) filter (where end_time >= now() - interval '48 hours') as recent_rows,
-  count(*) filter (where end_time < now() - interval '48 hours') as old_rows
+  count(*) filter (where end_time < now() - interval '48 hours') as old_rows,
+  count(*) filter (where end_time < now() - interval '7 days') as old_7d_rows
 from cron.job_run_details;
 
 select
@@ -24,6 +25,7 @@ select
   count(*) filter (where d.end_time is null) as running_rows,
   count(*) filter (where d.end_time >= now() - interval '48 hours') as recent_rows,
   count(*) filter (where d.end_time < now() - interval '48 hours') as old_rows,
+  count(*) filter (where d.end_time < now() - interval '7 days') as old_7d_rows,
   min(d.end_time) as oldest_end,
   max(d.end_time) as newest_end
 from cron.job j

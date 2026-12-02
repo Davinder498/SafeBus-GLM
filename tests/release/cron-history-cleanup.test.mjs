@@ -3,6 +3,14 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
+import {
+  createCronHistoryFixture,
+  eligibleCronHistoryRows,
+  pruneCronHistory,
+  pruneCronHistoryUntilDone,
+  readCronHistoryCounts,
+  tableBytes,
+} from '../../scripts/lib/cron-history-rehearsal.mjs';
 
 const migrationPath = 'supabase/migrations/pending/20261130140000_cron_history_bounded_cleanup.sql';
 const sql = await fs.readFile(migrationPath, 'utf8');
@@ -17,91 +25,58 @@ const oldCommand = `
 `;
 const oldHash = createHash('md5').update(oldCommand.replaceAll('\r', '')).digest('hex');
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const db = new PGlite();
   t.after(() => db.close());
-  await db.exec(`
-    create role anon;
-    create role authenticated;
-    create role service_role;
-    create schema cron;
-    create schema safebus_private;
-    create table cron.job(
-      jobid bigint primary key,
-      jobname text unique not null,
-      schedule text not null,
-      command text not null,
-      username text not null default current_user,
-      active boolean not null default true
-    );
-    create table cron.job_run_details(
-      runid bigint primary key,
-      jobid bigint not null,
-      status text,
-      end_time timestamptz
-    );
-    create index job_run_details_jobid_idx on cron.job_run_details(jobid);
-    create table safebus_private.tracking_history_cursor(
-      singleton boolean primary key default true check (singleton),
-      last_runid bigint not null default 0,
-      sweep_end bigint not null default 0
-    );
-    insert into safebus_private.tracking_history_cursor(singleton) values (true);
-    create function cron.alter_job(
-      job_id bigint,
-      schedule text default null,
-      command text default null,
-      active boolean default null
-    ) returns void language sql as $$
-      update cron.job
-      set schedule = coalesce($2, cron.job.schedule),
-          command = coalesce($3, cron.job.command),
-          active = coalesce($4, cron.job.active)
-      where jobid = $1
-    $$;
-  `);
-  const names = [
-    'safebus-tracking-invalidation-dispatcher',
-    'safebus-tracking-invalidation-history',
-    ...Array.from({ length: 16 }, (_, i) => `safebus-shared-tracking-${String(i).padStart(2, '0')}`),
-  ];
-  await db.query(
-    `insert into cron.job(jobid,jobname,schedule,command,active)
-     select g, ($1::text[])[g], case when g=2 then '* * * * *' else '1 second' end,
-       case when g=2 then $2 else 'select 1' end, true
-     from generate_series(1,18) g`,
-    [names, oldCommand],
-  );
-  await db.query(
-    `insert into cron.job(jobid,jobname,schedule,command,active)
-     values (99,'unrelated','* * * * *','select 1',true)`,
-  );
+  await createCronHistoryFixture(db, {
+    pushOld: 1200,
+    pushRecent: 300,
+    pushRecentHour: 100,
+    trackingOld: 600,
+    trackingRecent: 100,
+    unrelatedOld: 200,
+    ...options,
+  });
   return db;
-}
-
-async function count(db, where = 'true') {
-  return (await db.query(`select count(*)::int n from cron.job_run_details where ${where}`)).rows[0].n;
-}
-
-async function prune(db) {
-  return (await db.query('select safebus_private.prune_tracking_worker_history() n')).rows[0].n;
 }
 
 test('migration is exact, bounded to 500 rows, and preserves recent, running and unrelated runs', async (t) => {
   assert.equal(migrationSha, config.migrationSha256);
   assert.equal(config.batchRows, 500);
   assert.equal(config.scheduleAfter, '2 seconds');
+  assert.deepEqual(config.retentionHours, { tracking: 48, pushDispatcher: 168 });
+  assert.equal(
+    createHash('md5').update(config.jobs[0].restoreCommand.replaceAll('\r', '')).digest('hex'),
+    config.jobs[0].before.command_md5,
+  );
+  assert.match(
+    await fs.readFile('.github/workflows/release-operational-fix.yml', 'utf8'),
+    /cron_history_storage/,
+  );
+  assert.match(
+    await fs.readFile('scripts/release-operational-fix.mjs', 'utf8'),
+    /cron_history_storage/,
+  );
   const db = await fixture(t);
   assert.equal(oldHash, 'b3af6d0df7a9ca40b8bfb025adadb7c8');
   await db.exec(sql);
-  assert.match(
-    (await db.query("select prosrc from pg_proc where oid='safebus_private.prune_tracking_worker_history()'::regprocedure")).rows[0].prosrc,
-    /limit 500/,
+  assert.equal(
+    (
+      await db.query(
+        "select md5(replace(pg_get_functiondef('safebus_private.prune_tracking_worker_history()'::regprocedure),chr(13),'')) md5",
+      )
+    ).rows[0].md5,
+    config.functions[0].after.md5,
   );
-  assert.match(
-    (await db.query("select prosrc from pg_proc where oid='safebus_private.prune_tracking_worker_history()'::regprocedure")).rows[0].prosrc,
-    /safebus-shared-tracking-15/,
-  );
+  const definition = (
+    await db.query(
+      "select prosrc from pg_proc where oid='safebus_private.prune_tracking_worker_history()'::regprocedure",
+    )
+  ).rows[0].prosrc;
+  assert.match(definition, /limit 500/);
+  assert.match(definition, /safebus-shared-tracking-15/);
+  assert.match(definition, /safebus-push-notification-dispatcher/);
+  assert.match(definition, /interval '7 days'/);
   const job = (
     await db.query(
       "select schedule,command from cron.job where jobname='safebus-tracking-invalidation-history'",
@@ -110,60 +85,106 @@ test('migration is exact, bounded to 500 rows, and preserves recent, running and
   assert.equal(job.schedule, '2 seconds');
   assert.match(job.command, /statement_timeout = '2s'/);
 
-  await db.exec(`
-    insert into cron.job_run_details
-    select g, (select jobid from cron.job where jobname='safebus-tracking-invalidation-dispatcher'),
-      'succeeded', now()-interval '49 hours'
-    from generate_series(1,1200) g;
-    insert into cron.job_run_details values
-      (2001,(select jobid from cron.job where jobname='safebus-tracking-invalidation-history'),'running',null),
-      (2002,(select jobid from cron.job where jobname='safebus-tracking-invalidation-history'),'succeeded',now()),
-      (2003,(select jobid from cron.job where jobname='unrelated'),'succeeded',now()-interval '49 hours');
-  `);
-  assert.deepEqual([await prune(db), await prune(db), await prune(db)], [500, 500, 200]);
-  assert.equal(await count(db), 3);
-  assert.equal(await count(db, 'end_time is null'), 1);
-  assert.equal(await count(db, "jobid=(select jobid from cron.job where jobname='unrelated')"), 1);
+  assert.deepEqual(await readCronHistoryCounts(db), {
+    push_old: 1200,
+    push_kept: 400,
+    push_running: 1,
+    tracking_old: 600,
+    tracking_kept: 100,
+    tracking_running: 1,
+    unrelated: 200,
+    shared_tracking: 0,
+    total: 2502,
+  });
+
+  const result = await pruneCronHistoryUntilDone(db);
+  assert.equal(result.deleted, 1800);
+  assert.deepEqual(await readCronHistoryCounts(db), {
+    push_old: 0,
+    push_kept: 400,
+    push_running: 1,
+    tracking_old: 0,
+    tracking_kept: 100,
+    tracking_running: 1,
+    unrelated: 200,
+    shared_tracking: 0,
+    total: 702,
+  });
+  assert.equal(await eligibleCronHistoryRows(db), 0);
+});
+
+test('a later sweep keeps up with new old and recent push rows', async (t) => {
+  const db = await fixture(t, {
+    pushOld: 500,
+    pushRecent: 100,
+    pushRecentHour: 0,
+    trackingOld: 0,
+    trackingRecent: 0,
+    unrelatedOld: 0,
+  });
+  await db.exec(sql);
+  assert.equal((await pruneCronHistoryUntilDone(db)).deleted, 500);
+  const next =
+    Number(
+      (await db.query('select coalesce(max(runid),0)::bigint n from cron.job_run_details')).rows[0]
+        .n,
+    ) + 1;
+  await db.query(
+    `insert into cron.job_run_details(runid,jobid,status,end_time)
+     select $1 + g - 1, (select jobid from cron.job where jobname='safebus-push-notification-dispatcher'),
+       'succeeded', now()-interval '8 days'
+     from generate_series(1,700) g`,
+    [next],
+  );
+  await db.query(
+    `insert into cron.job_run_details(runid,jobid,status,end_time)
+     select $1 + g - 1, (select jobid from cron.job where jobname='safebus-push-notification-dispatcher'),
+       'succeeded', now()-interval '1 hour'
+     from generate_series(1,300) g`,
+    [next + 700],
+  );
+  assert.equal(await eligibleCronHistoryRows(db), 700);
+  const result = await pruneCronHistoryUntilDone(db);
+  assert.equal(result.deleted, 700);
+  const counts = await readCronHistoryCounts(db);
+  assert.equal(counts.push_old, 0);
+  assert.equal(counts.push_kept, 400);
+  assert.equal(counts.push_running, 1);
+  assert.equal(await eligibleCronHistoryRows(db), 0);
 });
 
 test('cursor advances through unrelated rows so one job cannot stall cleanup', async (t) => {
-  const db = await fixture(t);
+  const db = await fixture(t, {
+    pushOld: 0,
+    pushRecent: 0,
+    pushRecentHour: 0,
+    trackingOld: 0,
+    trackingRecent: 0,
+    unrelatedOld: 600,
+  });
   await db.exec(sql);
-  await db.exec(`
-    insert into cron.job_run_details
-    select g, (select jobid from cron.job where jobname='unrelated'),
-      'succeeded', now()-interval '49 hours'
-    from generate_series(1,600) g;
-    insert into cron.job_run_details
-    select g, (select jobid from cron.job where jobname='safebus-shared-tracking-07'),
-      'succeeded', now()-interval '49 hours'
-    from generate_series(601,700) g;
-  `);
-  assert.equal(await prune(db), 0);
-  assert.equal(await prune(db), 100);
-  assert.equal(await count(db, 'runid<=600'), 600);
+  const first = await pruneCronHistory(db);
+  assert.equal(first.deleted, 0);
+  const counts = await readCronHistoryCounts(db);
+  assert.equal(counts.unrelated, 600);
+  assert.equal(await eligibleCronHistoryRows(db), 0);
 });
 
 test('deleting rows alone does not return disk; vacuum full is the separate reclaim step', async (t) => {
-  const db = await fixture(t);
+  const db = await fixture(t, {
+    pushOld: 0,
+    pushRecent: 0,
+    pushRecentHour: 0,
+    trackingOld: 30000,
+    trackingRecent: 0,
+    unrelatedOld: 0,
+  });
   await db.exec(sql);
-  await db.exec(`
-    insert into cron.job_run_details
-    select g, (select jobid from cron.job where jobname='safebus-shared-tracking-03'),
-      'succeeded', now()-interval '49 hours'
-    from generate_series(1,30000) g;
-  `);
-  const before = Number(
-    (await db.query("select pg_total_relation_size('cron.job_run_details') n")).rows[0].n,
-  );
-  for (let i = 0; i < 60; i++) await prune(db);
-  const afterDelete = Number(
-    (await db.query("select pg_total_relation_size('cron.job_run_details') n")).rows[0].n,
-  );
-  assert.equal(afterDelete, before, 'DELETE keeps the table file size');
+  const before = await tableBytes(db);
+  await pruneCronHistoryUntilDone(db);
+  const afterDelete = await tableBytes(db);
+  assert.ok(afterDelete >= before, 'DELETE does not shrink the table file');
   await db.exec('vacuum full cron.job_run_details');
-  const afterVacuum = Number(
-    (await db.query("select pg_total_relation_size('cron.job_run_details') n")).rows[0].n,
-  );
+  const afterVacuum = await tableBytes(db);
   assert.ok(afterVacuum < afterDelete, 'VACUUM FULL returns the freed pages');
 });

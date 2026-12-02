@@ -1,20 +1,56 @@
 {
   "projectId": "ckrkfylsyihwouvesypm",
   "migration": "supabase/migrations/pending/20261130140000_cron_history_bounded_cleanup.sql",
-  "migrationSha256": "6fdbbdc8db6e55bb884efda077972e0543d355a473d34ee750832ac9562fb3a7",
-  "retentionHours": 48,
+  "migrationSha256": "4d9fd530f66eb58628778d714dc75aebad0d0eaaaf6c1b06f59bcae1ab38f16e",
+  "retentionHours": {
+    "tracking": 48,
+    "pushDispatcher": 168
+  },
   "batchRows": 500,
   "scheduleBefore": "* * * * *",
   "scheduleAfter": "2 seconds",
-  "commandMd5Before": [
-    "0f85bbf8fef55dfcc525636c5a6634fc",
-    "b3af6d0df7a9ca40b8bfb025adadb7c8"
-  ],
+  "commandMd5Before": ["0f85bbf8fef55dfcc525636c5a6634fc", "b3af6d0df7a9ca40b8bfb025adadb7c8"],
   "commandMd5After": "acfa0dd28c7ca1c5115ca57e80c8ec53",
   "function": "safebus_private.prune_tracking_worker_history()",
   "job": "safebus-tracking-invalidation-history",
+  "rehearseRestore": true,
+  "functions": [
+    {
+      "signature": "safebus_private.prune_tracking_worker_history()",
+      "owner": "postgres",
+      "acl": ["postgres=X/postgres"],
+      "before": {
+        "md5": "dffed8d740e2bf343bc5cf9d716851db"
+      },
+      "after": {
+        "md5": "1c8b68d575945525472e1f2e1581b8cd"
+      }
+    }
+  ],
+  "policies": [],
+  "defaults": [],
+  "repairs": [],
+  "jobs": [
+    {
+      "name": "safebus-tracking-invalidation-history",
+      "before": {
+        "name": "safebus-tracking-invalidation-history",
+        "schedule": "* * * * *",
+        "active": true,
+        "command_md5": "b3af6d0df7a9ca40b8bfb025adadb7c8"
+      },
+      "after": {
+        "name": "safebus-tracking-invalidation-history",
+        "schedule": "2 seconds",
+        "active": true,
+        "command_md5": "acfa0dd28c7ca1c5115ca57e80c8ec53"
+      },
+      "restoreCommand": "\n  set local statement_timeout = '8s';\n  set local lock_timeout = '100ms';\n  select safebus_private.prune_tracking_worker_history();\n"
+    }
+  ],
   "notes": [
-    "Deletes only completed runs older than 48 hours for the tracking jobs.",
+    "Deletes completed tracking worker runs older than 48 hours.",
+    "Deletes completed push-dispatcher runs older than 7 days; notification terminal records retain their separate 90-day policy.",
     "Preserves running rows, recent rows and every unrelated job.",
     "Advances a private run-id cursor over unrelated rows so one job cannot stall a sweep.",
     "The scheduled deletion does not shrink the physical table; disk reclamation is a separate reviewed VACUUM FULL or pg_repack step.",

@@ -74,16 +74,16 @@ export function parseFanoutSnapshot(data: string): FanoutSnapshot | null {
   }
 }
 
-function isNewer(snapshot: FanoutSnapshot, location: GuardianStudentLiveBusLocation): boolean {
-  if (!location.locationRecordedAt || !snapshot.recordedAt) return true;
-  const previous = Date.parse(location.locationRecordedAt);
-  const next = Date.parse(snapshot.recordedAt);
-  if (!Number.isFinite(previous) || !Number.isFinite(next)) return true;
-  return next >= previous;
+function parsedTime(value: string | null): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 /** Merge only shared bus state. Student names, ETA and stop detail stay from
- * the last authorized RPC. */
+ * the last authorized RPC. A stale/missing/inactive marker is authoritative
+ * even when its last sample is not newer, so cached coordinates cannot revive
+ * a position the database has already marked stale. */
 export function mergeFanoutSnapshot(
   locations: readonly GuardianStudentLiveBusLocation[],
   snapshot: FanoutSnapshot,
@@ -93,20 +93,34 @@ export function mergeFanoutSnapshot(
   if (!busNumber) return [...locations];
   return locations.map((location) => {
     if (location.busNumber?.toLocaleLowerCase() !== busNumber) return location;
-    if (!isNewer(snapshot, location)) return location;
     const active = snapshot.tripStatus === 'active' || snapshot.tripStatus === 'paused';
     const locationState = active ? snapshot.locationState : 'inactive';
-    const recorded = snapshot.recordedAt ? Date.parse(snapshot.recordedAt) : Number.NaN;
+    const snapshotRecorded = parsedTime(snapshot.recordedAt);
+    const locationRecorded = parsedTime(location.locationRecordedAt);
+    const sampleIsNewer =
+      snapshotRecorded !== null &&
+      (locationRecorded === null || snapshotRecorded >= locationRecorded);
+    if (locationState === 'fresh') {
+      const strictlyNewer =
+        snapshotRecorded !== null &&
+        (locationRecorded === null || snapshotRecorded > locationRecorded);
+      if (!sampleIsNewer || (location.locationState !== 'fresh' && !strictlyNewer)) return location;
+    }
+    const recorded =
+      snapshotRecorded !== null &&
+      (locationRecorded === null || snapshotRecorded >= locationRecorded)
+        ? snapshotRecorded
+        : locationRecorded;
     return {
       ...location,
       hasActiveTrip: snapshot.tripStatus === 'active' || location.hasActiveTrip,
       locationState,
       latitude: locationState === 'fresh' ? snapshot.latitude : null,
       longitude: locationState === 'fresh' ? snapshot.longitude : null,
-      locationRecordedAt: snapshot.recordedAt,
-      locationAgeSeconds: Number.isFinite(recorded)
-        ? Math.max(0, Math.round((now - recorded) / 1000))
-        : null,
+      locationRecordedAt:
+        recorded === null ? location.locationRecordedAt : new Date(recorded).toISOString(),
+      locationAgeSeconds:
+        recorded === null ? null : Math.max(0, Math.round((now - recorded) / 1000)),
     };
   });
 }

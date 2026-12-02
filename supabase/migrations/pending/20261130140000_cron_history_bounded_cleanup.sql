@@ -38,7 +38,8 @@ declare
   v_last bigint;
   v_end bigint;
   v_next bigint;
-  v_cutoff timestamptz := pg_catalog.statement_timestamp() - interval '48 hours';
+  v_tracking_cutoff timestamptz := pg_catalog.statement_timestamp() - interval '48 hours';
+  v_push_cutoff timestamptz := pg_catalog.statement_timestamp() - interval '7 days';
 begin
   select last_runid, sweep_end into strict v_last, v_end
   from safebus_private.tracking_history_cursor where singleton for update;
@@ -62,24 +63,33 @@ begin
     using batch b
     where d.runid = b.runid
       and d.jobid = b.jobid
-      and d.end_time is not null
-      and b.end_time is not null
-      and d.end_time < v_cutoff
-      and b.end_time < v_cutoff
-      and b.jobid in (
-        select j.jobid
-        from cron.job j
-        where j.jobname in (
-          'safebus-tracking-invalidation-dispatcher',
-          'safebus-tracking-invalidation-history',
-          'safebus-shared-tracking-00', 'safebus-shared-tracking-01',
-          'safebus-shared-tracking-02', 'safebus-shared-tracking-03',
-          'safebus-shared-tracking-04', 'safebus-shared-tracking-05',
-          'safebus-shared-tracking-06', 'safebus-shared-tracking-07',
-          'safebus-shared-tracking-08', 'safebus-shared-tracking-09',
-          'safebus-shared-tracking-10', 'safebus-shared-tracking-11',
-          'safebus-shared-tracking-12', 'safebus-shared-tracking-13',
-          'safebus-shared-tracking-14', 'safebus-shared-tracking-15'
+      and (
+        (
+          b.end_time < v_tracking_cutoff
+          and b.jobid in (
+            select j.jobid
+            from cron.job j
+            where j.jobname in (
+              'safebus-tracking-invalidation-dispatcher',
+              'safebus-tracking-invalidation-history',
+              'safebus-shared-tracking-00', 'safebus-shared-tracking-01',
+              'safebus-shared-tracking-02', 'safebus-shared-tracking-03',
+              'safebus-shared-tracking-04', 'safebus-shared-tracking-05',
+              'safebus-shared-tracking-06', 'safebus-shared-tracking-07',
+              'safebus-shared-tracking-08', 'safebus-shared-tracking-09',
+              'safebus-shared-tracking-10', 'safebus-shared-tracking-11',
+              'safebus-shared-tracking-12', 'safebus-shared-tracking-13',
+              'safebus-shared-tracking-14', 'safebus-shared-tracking-15'
+            )
+          )
+        )
+        or (
+          b.end_time < v_push_cutoff
+          and b.jobid in (
+            select j.jobid
+            from cron.job j
+            where j.jobname = 'safebus-push-notification-dispatcher'
+          )
         )
       )
     returning d.runid
