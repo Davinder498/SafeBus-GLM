@@ -490,4 +490,5 @@ Local in-process core only, synthetic state, 5-second cadence:
 |  5,000 |        10,000 |           2 |     20 s |     40,000 |        1,996 |  4.20 s |  89 MB |
 
 These are not TCP/TLS socket, database-egress or 60-minute results. The 500,000
-subscriber run used one Node process and no real guardian sessions.
+subscriber run used one Node process and no real guardian sessions. Raw output:
+[`evidence/tracking-fanout-local-2026-11-30.json`](evidence/tracking-fanout-local-2026-11-30.json).
