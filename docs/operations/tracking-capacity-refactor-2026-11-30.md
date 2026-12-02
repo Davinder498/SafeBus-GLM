@@ -442,8 +442,9 @@ indexes. It advances over unrelated rows. Retention is split by job:
 | `safebus-push-notification-dispatcher`                      |    7 days | Oldest sampled rows; 20-second cadence; notification terminal records keep their separate 90-day policy. Seven days covers a delivery incident without retaining months of scheduler noise. |
 | Tracking dispatcher, invalidation history and shared shards |  48 hours | Operational restart/ETA diagnosis only; unchanged from the reviewed tracking policy.                                                                                                        |
 
-At 20-second push cadence, 7 days retains about 30,240 push rows. At 2
-tracking rows/second, 48 hours retains about 345,600 tracking rows. The combined
+At 20-second push cadence, 7 days retains about 30,240 push rows. At about 2
+tracking rows/second plus 0.05 push rows/second, 48 hours retains about 345,600
+tracking rows. The combined
 steady state is about 376,000 rows, roughly 37 MB at the measured 97 bytes/row;
 this is a sizing estimate, not a production measurement.
 
@@ -458,7 +459,7 @@ Rehearsal (`node scripts/rehearse-cron-history-cleanup.mjs`, PGlite PostgreSQL
 - Kept every recent row, both running rows and every unrelated row.
 - A second sweep after inserting 5,000 old and 5,000 recent push rows removed
   exactly the old rows in 142 calls (p95 2.28 ms) and kept the recent rows.
-- Measured 9,048 rows/s overall. That is about 4,524× the current 2 rows/s
+- Measured 9,048 rows/s overall. That is about 4,414× the current 2.05 rows/s
   generation rate and 532× the historical 17 rows/s rate. At 500 rows every 2
   seconds the theoretical ceiling is 21.6 million rows/day.
 - The table was 21,938,176 bytes before and after `DELETE`; `VACUUM FULL`
