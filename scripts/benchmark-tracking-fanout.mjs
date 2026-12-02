@@ -11,16 +11,22 @@ for (let index = 2; index < process.argv.length; index += 1) {
   args.set(key.replace(/^--/, ''), value);
 }
 const buses = Number(args.get('buses') ?? 10000);
-const viewers = Number(args.get('viewers') ?? 50);
+const viewers = Number(args.get('viewers') ?? 10000);
 const cadenceMs = Number(args.get('cadence') ?? 5000);
 const seconds = Number(args.get('seconds') ?? 30);
 if (![500, 5000, 10000].includes(buses)) throw new Error('buses must be 500, 5000 or 10000');
-if (![50, 500].includes(viewers)) throw new Error('viewers must be 50 or 500');
-if (![5000, 10000, 15000].includes(cadenceMs)) throw new Error('cadence must be 5000, 10000 or 15000');
+if (![50, 500, 10000, 500000].includes(viewers))
+  throw new Error('viewers must be 50, 500, 10000 or 500000 total');
+if (![5000, 10000, 15000].includes(cadenceMs))
+  throw new Error('cadence must be 5000, 10000 or 15000');
 
 const topicFor = (index) =>
   `safebus:bus:${createHash('sha256').update(`bus-${index}:safebus:bus:v1`).digest('hex')}`;
-const claims = { sub: '00000000-0000-0000-0000-000000000001', role: 'authenticated', exp: 9999999999 };
+const claims = {
+  sub: '00000000-0000-0000-0000-000000000001',
+  role: 'authenticated',
+  exp: 9999999999,
+};
 
 let version = 0;
 let loads = 0;
@@ -55,11 +61,12 @@ const core = createFanoutCore({
 });
 
 const topics = Array.from({ length: buses }, (_, index) => topicFor(index));
+const viewersByBus = Array.from({ length: buses }, () => 0);
 const addStart = performance.now();
-for (const topic of topics) {
-  for (let index = 0; index < viewers; index += 1) {
-    await core.addSubscriber({ topic, claims });
-  }
+for (let index = 0; index < viewers; index += 1) {
+  const bus = index % buses;
+  viewersByBus[bus] += 1;
+  await core.addSubscriber({ topic: topics[bus], claims });
 }
 const addMs = performance.now() - addStart;
 const peak = core.stats().peakSubscribersPerBus;
@@ -75,15 +82,19 @@ const stats = core.stats();
 const elapsed = (performance.now() - start) / 1000;
 latencies.sort((a, b) => a - b);
 const percentile = (p) =>
-  latencies.length === 0 ? null : latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * p))];
+  latencies.length === 0
+    ? null
+    : latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * p))];
 const memory = process.memoryUsage();
 console.log(
   JSON.stringify(
     {
       mode: 'fanout-core',
       buses,
-      viewersPerBus: viewers,
-      subscribers: buses * viewers,
+      viewersTotal: viewers,
+      viewersPerBus: Number((viewers / buses).toFixed(2)),
+      maxViewersPerBus: Math.max(...viewersByBus),
+      subscribers: viewers,
       cadenceMs,
       seconds: Math.round(elapsed),
       peakSubscribersPerBus: peak,

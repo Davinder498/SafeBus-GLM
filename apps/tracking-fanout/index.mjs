@@ -50,6 +50,7 @@ async function start() {
       connectionString: config.connectionString,
       ssl: ca ? { ca, rejectUnauthorized: true } : undefined,
       onTopic: (topic) => core.markDirty(topic),
+      onReconnect: () => core.reconcileAll(),
     });
     const core = createFanoutCore({
       coalesceMs: config.coalesceMs,

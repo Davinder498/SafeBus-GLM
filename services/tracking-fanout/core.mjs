@@ -6,10 +6,20 @@ export const FANOUT_CADENCES_MS = Object.freeze([5000, 10000, 15000]);
 export const DEFAULT_COALESCE_MS = 10000;
 
 const integer = (value, name, min, max) => {
-  if (!Number.isInteger(value) || value < min || value > max)
-    throw new Error(`Invalid ${name}.`);
+  if (!Number.isInteger(value) || value < min || value > max) throw new Error(`Invalid ${name}.`);
   return value;
 };
+
+const snapshotKey = (snapshot) =>
+  [
+    snapshot.version,
+    snapshot.recordedAt ?? '',
+    snapshot.latitude ?? '',
+    snapshot.longitude ?? '',
+    snapshot.accuracyM ?? '',
+    snapshot.locationState ?? '',
+    snapshot.tripStatus ?? '',
+  ].join('|');
 
 export function createMetrics() {
   return {
@@ -57,7 +67,11 @@ export function createFanoutCore({
   integer(revalidateMs, 'revalidateMs', coalesceMs, 3600000);
   integer(maxConsecutiveDrops, 'maxConsecutiveDrops', 1, 100);
   integer(snapshotCacheMs, 'snapshotCacheMs', 0, 5000);
-  if (typeof load !== 'function' || typeof authorize !== 'function' || typeof onDeliver !== 'function')
+  if (
+    typeof load !== 'function' ||
+    typeof authorize !== 'function' ||
+    typeof onDeliver !== 'function'
+  )
     throw new Error('Invalid fan-out configuration.');
 
   const buses = new Map();
@@ -103,6 +117,7 @@ export function createFanoutCore({
     }
     subscriber.drops = 0;
     subscriber.lastDeliveredVersion = snapshot.version;
+    subscriber.lastDeliveredKey = snapshotKey(snapshot);
     metrics.deliveries += 1;
   };
 
@@ -185,9 +200,17 @@ export function createFanoutCore({
       if (!snapshot) return;
       bus.lastVersion = snapshot.version;
       bus.lastSnapshot = snapshot;
+      const nextKey = snapshotKey(snapshot);
       for (const subscriber of bus.subscribers) {
         if (subscriber.closed) continue;
-        if (snapshot.version <= subscriber.lastDeliveredVersion) {
+        if (snapshot.version < subscriber.lastDeliveredVersion) {
+          metrics.skippedStale += 1;
+          continue;
+        }
+        if (
+          snapshot.version === subscriber.lastDeliveredVersion &&
+          nextKey === subscriber.lastDeliveredKey
+        ) {
           metrics.skippedStale += 1;
           continue;
         }
@@ -224,7 +247,14 @@ export function createFanoutCore({
     schedule(topic);
   };
 
-  const addSubscriber = async ({ topic, claims, sinceVersion = 0, send: sendFn, onClose, granted = false }) => {
+  const addSubscriber = async ({
+    topic,
+    claims,
+    sinceVersion = 0,
+    send: sendFn,
+    onClose,
+    granted = false,
+  }) => {
     if (closed) return { ok: false, status: 503 };
     if (typeof topic !== 'string' || !topic || !claims) return { ok: false, status: 400 };
     const grant = granted ? { ok: true } : await authorize(topic, claims);
@@ -247,6 +277,7 @@ export function createFanoutCore({
       busNumber: grant.busNumber ?? snapshot.busNumber ?? null,
       authorizedAt: now(),
       lastDeliveredVersion: Number.isSafeInteger(sinceVersion) ? sinceVersion : 0,
+      lastDeliveredKey: null,
       drops: 0,
       closed: false,
     };
@@ -257,10 +288,7 @@ export function createFanoutCore({
     bus.claims = claims;
     bus.cachedSnapshot = snapshot;
     bus.cachedAt = now();
-    metrics.peakSubscribersPerBus = Math.max(
-      metrics.peakSubscribersPerBus,
-      bus.subscribers.size,
-    );
+    metrics.peakSubscribersPerBus = Math.max(metrics.peakSubscribersPerBus, bus.subscribers.size);
     // Always send the current state, even when the client's `since` matches,
     // so a reconnect can prove continuity or detect a gap.
     send(subscriber, snapshot, 'snapshot');
@@ -274,6 +302,22 @@ export function createFanoutCore({
     if (!bus) return Promise.resolve(false);
     return revalidate(bus);
   };
+
+  // Re-read a subscribed bus even when no NOTIFY arrived. Used after the
+  // listener reconnects, or when an ingestion commit succeeded but its wake-up
+  // was lost. The monotonic version guard prevents an older read from regressing
+  // a viewer.
+  const reconcileTopic = (topic) => {
+    const bus = buses.get(topic);
+    if (!bus || bus.subscribers.size === 0) return Promise.resolve(false);
+    bus.dirty = false;
+    return flush(topic).then(() => true);
+  };
+
+  const reconcileAll = () =>
+    Promise.all([...buses.keys()].map((topic) => reconcileTopic(topic))).then(
+      (results) => results.filter(Boolean).length,
+    );
 
   const sweepExpired = async () => {
     const current = [...subscribers.values()];
@@ -302,6 +346,8 @@ export function createFanoutCore({
     removeSubscriber,
     markDirty,
     revalidateTopic,
+    reconcileTopic,
+    reconcileAll,
     sweepExpired,
     close,
     stats: () => ({ ...metrics, subscribers: subscribers.size, buses: buses.size }),

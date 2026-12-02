@@ -114,8 +114,9 @@ begin
     'busNumber', v_bus_number,
     'tripStatus', v_trip.status,
     'version', greatest(
-      coalesce((extract(epoch from v_location.recorded_at) * 1000)::bigint, 0),
-      coalesce((extract(epoch from v_trip.updated_at) * 1000)::bigint, 0)
+      coalesce((extract(epoch from v_location.updated_at) * 1000000)::bigint, 0),
+      coalesce((extract(epoch from v_trip.updated_at) * 1000000)::bigint, 0),
+      coalesce((extract(epoch from v_location.recorded_at) * 1000)::bigint, 0)
     ),
     'recordedAt', v_location.recorded_at,
     'latitude', case when v_state = 'fresh' then v_location.latitude end,

@@ -7,6 +7,7 @@ export function createFanoutDb({
   ssl = undefined,
   Client = pg.Client,
   onTopic,
+  onReconnect,
   log = () => {},
   timers = { setTimeout, clearTimeout },
 } = {}) {
@@ -17,6 +18,7 @@ export function createFanoutDb({
   let attempts = 0;
   let reconnectTimer = null;
   let lastNotifyAt = 0;
+  let connectedOnce = false;
   let closed = false;
 
   const authorize = async (topic, claims) => {
@@ -49,7 +51,11 @@ export function createFanoutDb({
       timers.clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
-    const client = new Client({ connectionString, ssl, application_name: 'safebus-tracking-fanout' });
+    const client = new Client({
+      connectionString,
+      ssl,
+      application_name: 'safebus-tracking-fanout',
+    });
     listener = client;
     client.on('notification', (message) => {
       lastNotifyAt = Date.now();
@@ -71,6 +77,9 @@ export function createFanoutDb({
       await client.query('listen safebus_tracking');
       listening = true;
       attempts = 0;
+      if (connectedOnce)
+        Promise.resolve(onReconnect?.()).catch(() => log('fanout reconnect reconciliation failed'));
+      connectedOnce = true;
     } catch {
       listening = false;
       try {

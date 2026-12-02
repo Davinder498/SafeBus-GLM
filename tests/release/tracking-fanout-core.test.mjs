@@ -48,8 +48,11 @@ function harness({ coalesceMs = 1000, maxConsecutiveDrops = 2 } = {}) {
   const clock = manualClock();
   const deliveries = [];
   const closed = [];
-  const state = { version: 100, busNumber: '42' };
-  const grants = new Map([[TOPIC, true], [TOPIC_B, true]]);
+  const state = { version: 100, busNumber: '42', latitude: 53.5 };
+  const grants = new Map([
+    [TOPIC, true],
+    [TOPIC_B, true],
+  ]);
   let loads = 0;
   const core = createFanoutCore({
     coalesceMs,
@@ -69,7 +72,7 @@ function harness({ coalesceMs = 1000, maxConsecutiveDrops = 2 } = {}) {
     topic,
     claims,
     send: (sub, snapshot, kind) => {
-      deliveries.push({ id: sub.id, kind, version: snapshot.version });
+      deliveries.push({ id: sub.id, kind, version: snapshot.version, latitude: snapshot.latitude });
       return extra.deliver === undefined ? true : extra.deliver;
     },
   });
@@ -82,7 +85,10 @@ test('one shared read serves fifty guardians on the same bus', async () => {
     assert.equal((await core.addSubscriber(subscriber())).ok, true);
   }
   assert.equal(deliveries.length, 50);
-  assert.equal(deliveries.every((item) => item.kind === 'snapshot'), true);
+  assert.equal(
+    deliveries.every((item) => item.kind === 'snapshot'),
+    true,
+  );
   assert.equal(loads(), 1, 'the connection wave shares one snapshot read per bus');
   deliveries.length = 0;
   state.version = 101;
@@ -90,7 +96,10 @@ test('one shared read serves fifty guardians on the same bus', async () => {
   await clock.advance(1300);
   assert.equal(loads(), 2, 'one coalesced read for the whole bus');
   assert.equal(deliveries.length, 50);
-  assert.equal(deliveries.every((item) => item.kind === 'update'), true);
+  assert.equal(
+    deliveries.every((item) => item.kind === 'update'),
+    true,
+  );
 });
 
 test('many GPS changes inside one window produce one delivery per viewer', async () => {
@@ -127,10 +136,43 @@ test('older state never regresses a viewer', async () => {
 });
 
 test('a reconnect always receives the current snapshot even with the same since version', async () => {
-  const { core, subscriber } = harness();
+  const { core, clock, deliveries, subscriber, state } = harness();
   const result = await core.addSubscriber({ ...subscriber(), sinceVersion: 100 });
   assert.equal(result.ok, true);
   assert.equal(result.snapshot.version, 100);
+  deliveries.length = 0;
+  state.version = 101;
+  core.markDirty(TOPIC);
+  await clock.advance(1300);
+  assert.equal(
+    deliveries.length,
+    1,
+    'a later version is not suppressed by the reconnect since value',
+  );
+  assert.equal(deliveries[0].version, 101);
+});
+
+test('a same-version position change is delivered instead of being treated as stale', async () => {
+  const { core, clock, deliveries, subscriber, state } = harness();
+  await core.addSubscriber(subscriber());
+  deliveries.length = 0;
+  state.latitude = 53.6;
+  core.markDirty(TOPIC);
+  await clock.advance(1300);
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0].latitude, 53.6);
+});
+
+test('reconciliation reloads a committed position when its wake-up was lost', async () => {
+  const { core, deliveries, subscriber, state } = harness();
+  await core.addSubscriber(subscriber());
+  deliveries.length = 0;
+  state.version = 102;
+  state.latitude = 53.7;
+  assert.equal(await core.reconcileTopic(TOPIC), true);
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0].version, 102);
+  assert.equal(deliveries[0].latitude, 53.7);
 });
 
 test('unauthorized topics are rejected without a read', async () => {
@@ -142,13 +184,18 @@ test('unauthorized topics are rejected without a read', async () => {
 });
 
 test('revocation removes the subscriber and reports a close reason', async () => {
-  const { core, grants, closed, subscriber } = harness();
+  const { core, clock, deliveries, grants, closed, subscriber, state } = harness();
   await core.addSubscriber(subscriber());
   grants.set(TOPIC, false);
   assert.equal(await core.revalidateTopic(TOPIC), false);
   assert.equal(closed.length, 1);
   assert.equal(closed[0].reason, 'unauthorized');
   assert.equal(core.stats().subscribers, 0);
+  deliveries.length = 0;
+  state.version = 101;
+  core.markDirty(TOPIC);
+  await clock.advance(1300);
+  assert.equal(deliveries.length, 0, 'revoked viewers receive no later position');
 });
 
 test('backpressure drops stale updates then releases the viewer to polling', async () => {

@@ -43,16 +43,16 @@ capacity path outside Free.
 
 ### 2.1 Current paths
 
-| Path | Implementation | Capacity property |
-| --- | --- | --- |
-| Android GPS capture and retry | `apps/mobile/android/.../tracking/LocationUploadPump`, `TrackingQueueRecovery`, `TrackingCadence`, `TrackingUploadRoute`, `UploadHttpPolicy` | Device-paced, encrypted retry queue, bounded deadline, monotonic sequence. Device scheduling and OS doze limit how many fixes a small emulator fleet can emit. |
-| Ingestion | `apps/tracking-receiver` → `services/tracking-ingestion/direct-batch.mjs` → `public.ingest_driver_location_event(...)` | One receiver owns four writer connections. Batches fixes into one transaction. The live function writes one mutable cursor (`safebus_private.driver_tracking_state`) and one current row (`driver_trip_current_locations`); no per-fix GPS history. |
-| Durable history / business data | Operational tables plus `pgmq` queues | The pending `20261109214533_remove_gps_history.sql` caps the legacy history at 100,000 rows and removes it. Queue writes are the remaining write amplification. |
-| Trip / ETA workers | `pgmq` consumers and shared progress functions | ETA and notifications follow shared trip events. They are not in the per-guardian path. |
-| Guardian initial snapshot | `get_guardian_live_bus_locations` / `get_guardian_bus_service_lines` | Scoped RPC, 15-second map poll, 30-second summary poll. |
-| Guardian live stream | Supabase Realtime invalidation + 3-second minimum re-query | Per-viewer re-query and a per-viewer Realtime connection. At 500,000 viewers this is the dominant read and connection cost. |
-| Fallback | Jittered polling after disconnect | Works, but every viewer polls independently. |
-| Capacity generator | `scripts/run-recovery-capacity.mjs`, `scripts/lib/capacity-workload.mjs` | Drives HTTP/DB work. It does not measure native Android transport or real SSE sockets at fleet scale. |
+| Path                            | Implementation                                                                                                                               | Capacity property                                                                                                                                                                                                                                   |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Android GPS capture and retry   | `apps/mobile/android/.../tracking/LocationUploadPump`, `TrackingQueueRecovery`, `TrackingCadence`, `TrackingUploadRoute`, `UploadHttpPolicy` | Device-paced, encrypted retry queue, bounded deadline, monotonic sequence. Device scheduling and OS doze limit how many fixes a small emulator fleet can emit.                                                                                      |
+| Ingestion                       | `apps/tracking-receiver` → `services/tracking-ingestion/direct-batch.mjs` → `public.ingest_driver_location_event(...)`                       | One receiver owns four writer connections. Batches fixes into one transaction. The live function writes one mutable cursor (`safebus_private.driver_tracking_state`) and one current row (`driver_trip_current_locations`); no per-fix GPS history. |
+| Durable history / business data | Operational tables plus `pgmq` queues                                                                                                        | The pending `20261109214533_remove_gps_history.sql` caps the legacy history at 100,000 rows and removes it. Queue writes are the remaining write amplification.                                                                                     |
+| Trip / ETA workers              | `pgmq` consumers and shared progress functions                                                                                               | ETA and notifications follow shared trip events. They are not in the per-guardian path.                                                                                                                                                             |
+| Guardian initial snapshot       | `get_guardian_live_bus_locations` / `get_guardian_bus_service_lines`                                                                         | Scoped RPC, 15-second map poll, 30-second summary poll.                                                                                                                                                                                             |
+| Guardian live stream            | Supabase Realtime invalidation + 3-second minimum re-query                                                                                   | Per-viewer re-query and a per-viewer Realtime connection. At 500,000 viewers this is the dominant read and connection cost.                                                                                                                         |
+| Fallback                        | Jittered polling after disconnect                                                                                                            | Works, but every viewer polls independently.                                                                                                                                                                                                        |
+| Capacity generator              | `scripts/run-recovery-capacity.mjs`, `scripts/lib/capacity-workload.mjs`                                                                     | Drives HTTP/DB work. It does not measure native Android transport or real SSE sockets at fleet scale.                                                                                                                                               |
 
 ### 2.2 Historical 5,000-bus Android run
 
@@ -100,12 +100,12 @@ specific quota without provider evidence.
 
 ## 3. Options considered
 
-| Option | Control plane | Auth | Tracking delivery | Verdict |
-| --- | --- | --- | --- | --- |
-| A. Keep Supabase, add dedicated fan-out | Existing Supabase Postgres, Pro + compute | Existing Supabase Auth, sessions, MFA, RLS | Fly.io Toronto SSE fan-out, one shared read per bus per cadence | **Recommended.** Lowest risk, preserves users/sessions/IDs, passes local tests, lowest credible cost at 500–5,000 buses. |
-| B. New Supabase project for control plane | New project | Supabase Auth, but users/sessions do not migrate automatically | Same fan-out | No cost benefit; adds identity migration, storage and reconciliation risk. Rejected. |
-| C. Managed Canadian PostgreSQL/PostGIS independent of Supabase | Fly Managed Postgres or AWS RDS `ca-central-1` | Self-hosted GoTrue or external IdP | Same fan-out | Removes Supabase MAU overage at 500k, but adds Auth migration, storage, backup and ops risk. Only worth revisiting if MAU overage exceeds the ops cost. |
-| D. Self-managed Canadian PostgreSQL | EC2/OVH + Patroni/backups | Self-managed | Same fan-out | Highest availability burden; about 0.5 FTE. Rejected for this target. |
+| Option                                                         | Control plane                                  | Auth                                                           | Tracking delivery                                               | Verdict                                                                                                                                                 |
+| -------------------------------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A. Keep Supabase, add dedicated fan-out                        | Existing Supabase Postgres, Pro + compute      | Existing Supabase Auth, sessions, MFA, RLS                     | Fly.io Toronto SSE fan-out, one shared read per bus per cadence | **Recommended.** Lowest risk, preserves users/sessions/IDs, passes local tests, lowest credible cost at 500–5,000 buses.                                |
+| B. New Supabase project for control plane                      | New project                                    | Supabase Auth, but users/sessions do not migrate automatically | Same fan-out                                                    | No cost benefit; adds identity migration, storage and reconciliation risk. Rejected.                                                                    |
+| C. Managed Canadian PostgreSQL/PostGIS independent of Supabase | Fly Managed Postgres or AWS RDS `ca-central-1` | Self-hosted GoTrue or external IdP                             | Same fan-out                                                    | Removes Supabase MAU overage at 500k, but adds Auth migration, storage, backup and ops risk. Only worth revisiting if MAU overage exceeds the ops cost. |
+| D. Self-managed Canadian PostgreSQL                            | EC2/OVH + Patroni/backups                      | Self-managed                                                   | Same fan-out                                                    | Highest availability burden; about 0.5 FTE. Rejected for this target.                                                                                   |
 
 `pgmq` remains the durable stream. A separate Valkey/Redis is **not justified**
 by the measurements: the write path sustained 5,000 updates/second and the
@@ -120,9 +120,10 @@ measured queue-recovery or read-amplification limit requires it.
 - `services/tracking-fanout/core.mjs` — pure coalescing core:
   - one authorized state read per bus per cadence, shared by every viewer;
   - 5/10/15-second cadences with deterministic per-bus jitter;
-  - monotonic versioning; stale/equal state is never delivered;
+  - monotonic versioning; an older version is never delivered, and an equal version is delivered only when its position changed;
   - bounded latest-state coalescing under backpressure;
-  - reconnect always receives the current snapshot;
+  - reconnect always receives the current snapshot, and the supplied `since` cannot suppress later updates;
+  - a listener reconnect reconciles every subscribed bus, so a committed position survives a lost wake-up;
   - periodic authorization revalidation and immediate revocation handling.
 - `apps/tracking-fanout/server.mjs` — SSE endpoint `/tracking/live`, bearer
   token in the `Authorization` header (never the URL), `/healthz`, connection
@@ -176,29 +177,29 @@ Planning assumptions:
 
 ### 5.1 Measured results (local, synthetic data)
 
-| Test | Result |
-| --- | --- |
-| Fan-out, 500 buses × 50 = 25,000 subscribers, 5 s, 12 s | 50,000 deliveries; 4,152/s; 1,000 shared reads; p99 5.98 s; RSS 72 MB |
-| Fan-out, 5,000 buses × 50 = 250,000 subscribers, 5 s, 15 s | 500,000 deliveries; 32,807/s; 10,000 shared reads; p99 5.99 s; RSS 165 MB |
-| Fan-out, 10,000 buses × 50 = 500,000 subscribers, 5 s, 60 s | **6,000,000 deliveries; 99,223/s; 120,000 shared reads; p99 2.51 s; RSS 296 MB; 0 dropped** |
-| Write path, 2,000/s, 60 s, 10,000 devices | **120,470 issued and acknowledged; 0 errors; p99 0.71 ms/fix; 100% reconciled; final positions correct** |
-| Write path, 5,000/s, 30 s, 10,000 devices | **150,660 issued and acknowledged; 0 errors; p99 1.01 ms/fix; 100% reconciled** |
-| Write path, synchronized 10,000 burst | **10,000 in 0.56 s; p99 4.09 ms; 100% acknowledged and reconciled** |
-| Storage after 60,160 updates | `current` 10,000 rows ≈ 1.1 MB; `state` ≈ 1.0 MB; each queue ≈ 6.4 MB per 60k updates; queue is consumed by workers |
+| Test                                                        | Result                                                                                                              |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Fan-out, 500 buses × 50 = 25,000 subscribers, 5 s, 12 s     | 50,000 deliveries; 4,152/s; 1,000 shared reads; p99 5.98 s; RSS 72 MB                                               |
+| Fan-out, 5,000 buses × 50 = 250,000 subscribers, 5 s, 15 s  | 500,000 deliveries; 32,807/s; 10,000 shared reads; p99 5.99 s; RSS 165 MB                                           |
+| Fan-out, 10,000 buses × 50 = 500,000 subscribers, 5 s, 60 s | **6,000,000 deliveries; 99,223/s; 120,000 shared reads; p99 2.51 s; RSS 296 MB; 0 dropped**                         |
+| Write path, 2,000/s, 60 s, 10,000 devices                   | **120,470 issued and acknowledged; 0 errors; p99 0.71 ms/fix; 100% reconciled; final positions correct**            |
+| Write path, 5,000/s, 30 s, 10,000 devices                   | **150,660 issued and acknowledged; 0 errors; p99 1.01 ms/fix; 100% reconciled**                                     |
+| Write path, synchronized 10,000 burst                       | **10,000 in 0.56 s; p99 4.09 ms; 100% acknowledged and reconciled**                                                 |
+| Storage after 60,160 updates                                | `current` 10,000 rows ≈ 1.1 MB; `state` ≈ 1.0 MB; each queue ≈ 6.4 MB per 60k updates; queue is consumed by workers |
 
 Gate assessment against these local measurements:
 
-| Gate | Local result | Status |
-| --- | --- | --- |
-| ≥99.9% first-attempt valid GPS | 100% | Pass (write-path shape, local) |
-| 100% eventual reconciliation in retry window | 100% | Pass (write-path shape, local) |
-| 100% final latest positions correct | 100% | Pass (write-path shape, local) |
-| GPS ack p99 ≤1 s staggered | 0.71 ms | Pass locally; not live-verified |
-| GPS ack p99 ≤3 s synchronized | 4.09 ms | Pass locally; not live-verified |
-| Guardian end-to-end age p99 ≤20 s | ≈5 s cadence + 2.5 s delivery | Pass in core; not network-verified |
-| Reconnect/fallback stabilization | Not measured at 500k sockets | **Gap** |
-| Queue/history recovery point/time | Not measured | **Gap** |
-| District/guardian isolation | SQL authorization tests pass; no hosted RLS test | **Partial** |
+| Gate                                         | Local result                                     | Status                             |
+| -------------------------------------------- | ------------------------------------------------ | ---------------------------------- |
+| ≥99.9% first-attempt valid GPS               | 100%                                             | Pass (write-path shape, local)     |
+| 100% eventual reconciliation in retry window | 100%                                             | Pass (write-path shape, local)     |
+| 100% final latest positions correct          | 100%                                             | Pass (write-path shape, local)     |
+| GPS ack p99 ≤1 s staggered                   | 0.71 ms                                          | Pass locally; not live-verified    |
+| GPS ack p99 ≤3 s synchronized                | 4.09 ms                                          | Pass locally; not live-verified    |
+| Guardian end-to-end age p99 ≤20 s            | ≈5 s cadence + 2.5 s delivery                    | Pass in core; not network-verified |
+| Reconnect/fallback stabilization             | Not measured at 500k sockets                     | **Gap**                            |
+| Queue/history recovery point/time            | Not measured                                     | **Gap**                            |
+| District/guardian isolation                  | SQL authorization tests pass; no hosted RLS test | **Partial**                        |
 
 **Highest measured result:** 500,000 in-process subscribers at 99,223
 deliveries/second for 60 seconds, plus 5,000 PostgreSQL updates/second and a
@@ -239,13 +240,13 @@ What changed in this branch for the free-tier path:
 
 Hard Free-plan ceilings that code cannot change:
 
-| Limit | Free plan | What 10,000 live buses needs |
-| --- | ---: | ---: |
-| Database size | 500 MB | 10,000 latest rows fit; continuous history does not |
-| Egress | 5 GB/month | Tens of GB/day for live maps |
-| Realtime concurrent connections | 200 | 10,000+ guardians |
-| Realtime messages | 2,000,000/month | Tens of millions/day at fleet scale |
-| Compute | Shared | 2,000 GPS writes/s plus guardian reads |
+| Limit                           |       Free plan |                        What 10,000 live buses needs |
+| ------------------------------- | --------------: | --------------------------------------------------: |
+| Database size                   |          500 MB | 10,000 latest rows fit; continuous history does not |
+| Egress                          |      5 GB/month |                        Tens of GB/day for live maps |
+| Realtime concurrent connections |             200 |                                   10,000+ guardians |
+| Realtime messages               | 2,000,000/month |                 Tens of millions/day at fleet scale |
+| Compute                         |          Shared |              2,000 GPS writes/s plus guardian reads |
 
 At 2,000 writes/s, the fleet produces 172.8 million accepted fixes per day.
 Even with latest-position-only storage, that write rate and the guardian read
@@ -266,20 +267,20 @@ declined a paid Supabase plan; no line item below is authorised or started.
 FX: **1.4247 CAD per USD**, Bank of Canada `FXUSDCAD`, 2026-11-27.
 Run `node scripts/tracking-capacity-cost.mjs` to reproduce.
 
-| Line item | 500 buses | 5,000 buses | 10,000 buses |
-| --- | ---: | ---: | ---: |
-| Supabase Pro subscription | 36 | 36 | 36 |
-| Supabase compute (Small / Medium / Large) | 21 | 85 | 157 |
-| Identity MAU overage (100k included, $0.00325/MAU) | 0 | 718 | 1,898 |
-| Fan-out machines (Fly `performance-2x`, HA) | 188 | 376 | 376 |
-| Fan-out egress (Fly, $0.02/GB, 500 B/delivery) | 17 | 239 | 485 |
-| Database disk above 8 GB | 2 | 2 | 2 |
-| Logging (Better Stack Nano, 40 GB) | 43 | 43 | 43 |
-| Email (SES, 100k/month) | 14 | 14 | 14 |
-| Push (FCM/APNs) | 0 | 0 | 0 |
-| Map tiles (self-hosted CDN + compute budget) | 103 | 392 | 712 |
-| Managed operations (0.05 FTE) | 500 | 500 | 500 |
-| **Total CAD/month** | **925** | **2,405** | **4,224** |
+| Line item                                          | 500 buses | 5,000 buses | 10,000 buses |
+| -------------------------------------------------- | --------: | ----------: | -----------: |
+| Supabase Pro subscription                          |        36 |          36 |           36 |
+| Supabase compute (Small / Medium / Large)          |        21 |          85 |          157 |
+| Identity MAU overage (100k included, $0.00325/MAU) |         0 |         718 |        1,898 |
+| Fan-out machines (Fly `performance-2x`, HA)        |       188 |         376 |          376 |
+| Fan-out egress (Fly, $0.02/GB, 500 B/delivery)     |        17 |         239 |          485 |
+| Database disk above 8 GB                           |         2 |           2 |            2 |
+| Logging (Better Stack Nano, 40 GB)                 |        43 |          43 |           43 |
+| Email (SES, 100k/month)                            |        14 |          14 |           14 |
+| Push (FCM/APNs)                                    |         0 |           0 |            0 |
+| Map tiles (self-hosted CDN + compute budget)       |       103 |         392 |          712 |
+| Managed operations (0.05 FTE)                      |       500 |         500 |          500 |
+| **Total CAD/month**                                |   **925** |   **2,405** |    **4,224** |
 
 Usage assumptions:
 
@@ -413,3 +414,80 @@ and drops only its own `trips`, `devices`, `state`, `current`, `queue1` and
 
 Until those exist, this branch is **implemented and locally tested**, not
 live-verified and not commercially ready.
+
+## 11. First checkpoint — cron history growth and stale relay repair
+
+### 11.1 Production storage diagnosis
+
+The production database is 1.60 GiB; `cron.job_run_details` is 1.54 GiB. The
+old GPS history table is absent. This is diagnostic evidence from the owner; the
+hosted read-only credential was not available in this workspace.
+
+The cleanup job was changed earlier to a 5,000-row batch with an 8-second
+statement timeout. On a 1.54 GiB table with continuous inserts, that batch can
+time out; the transaction rolls back and the cursor does not advance, so each
+minute retries the same range. The result is zero cleanup progress.
+
+Prepared, independently reviewable fix:
+`supabase/migrations/pending/20261130140000_cron_history_bounded_cleanup.sql`.
+It uses a 500-row batch, a 2-second schedule, a 2-second statement timeout and a
+100 ms lock timeout. It preserves 48 hours of completed runs, running rows,
+unrelated jobs, grants and indexes. It advances over unrelated rows.
+
+Rehearsal (`ROWS=200000 node scripts/rehearse-cron-history-cleanup.mjs`):
+old 5,000 batch p95 72 ms per call; new 500 batch p95 51 ms per call. Deleting
+all 200,000 rows left the table at 19,513,344 bytes; `VACUUM FULL` reduced it to
+24,576 bytes. The scheduled function stops growth and frees pages, but it does
+**not** return disk. Disk reclamation is a separate reviewed `VACUUM FULL` or
+`pg_repack` change.
+
+Current growth is about 2 rows/second (dispatcher plus active shared shard) =
+172,800/day. The historical sixteen-shard rate was about 17 rows/second =
+1,468,800/day. At 500 rows every 2 seconds the deletion ceiling is 21.6
+million rows/day.
+
+Required approval: apply the deletion/schedule migration, then separately
+approve disk reclamation. No production write or vacuum was performed.
+
+### 11.2 Relay correctness repairs
+
+Local tests now prove:
+
+- a reconnect with a large `since` still receives later updates;
+- an equal-version position change is delivered, not discarded as stale;
+- `reconcileAll()` reloads a committed position whose wake-up was lost;
+- a revoked viewer receives no later update;
+- a listener reconnect invokes reconciliation exactly once.
+
+The snapshot version now uses the database write time (`updated_at` in
+microseconds) rather than only `recorded_at` milliseconds. This prevents a
+same-millisecond or out-of-order device timestamp from pinning the version.
+
+### 11.3 Guardian fallback demand during a relay outage
+
+The map fallback interval is 15 seconds while the shared stream is unhealthy.
+Derived from that code path, not measured over sockets:
+
+| Viewers | Fallback RPC requests/second | Per minute |
+| ------: | ---------------------------: | ---------: |
+|  10,000 |                          667 |     40,000 |
+| 500,000 |                       33,333 |  2,000,000 |
+
+With the stream healthy, the interval is 60 seconds: 167/s at 10,000 viewers and
+8,333/s at 500,000. A relay outage must therefore be short or the fallback must
+be capacity-limited; per-viewer polling cannot be the steady-state answer at
+fleet scale.
+
+### 11.4 Re-run fan-out measurements after the repairs
+
+Local in-process core only, synthetic state, 5-second cadence:
+
+|  Buses | Total viewers | Viewers/bus | Duration | Deliveries | Deliveries/s | p99 age |    RSS |
+| -----: | ------------: | ----------: | -------: | ---------: | -----------: | ------: | -----: |
+| 10,000 |        10,000 |           1 |     30 s |     60,000 |        1,996 |  4.79 s | 106 MB |
+| 10,000 |       500,000 |          50 |     10 s |  1,000,000 |       91,834 |  4.90 s | 385 MB |
+|    500 |        10,000 |          20 |     20 s |     40,000 |        1,997 |  4.27 s |  72 MB |
+|  5,000 |        10,000 |           2 |     20 s |     40,000 |        1,996 |  4.20 s |  89 MB |
+
+These are not TCP/TLS socket, database-egress or 60-minute results. The 500,000
+subscriber run used one Node process and no real guardian sessions.

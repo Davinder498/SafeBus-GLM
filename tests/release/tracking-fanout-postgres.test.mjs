@@ -41,7 +41,10 @@ async function seed(db) {
       values('${id(6)}','${id(1)}',53.5,-113.5,5,now());`);
 }
 
-async function setViewer(db, { uid = id(100), tenant = id(1), role = 'guardian', session = 'active', mfa = 'complete' } = {}) {
+async function setViewer(
+  db,
+  { uid = id(100), tenant = id(1), role = 'guardian', session = 'active', mfa = 'complete' } = {},
+) {
   await db.query(
     "select set_config('test.uid',$1,false),set_config('test.tenant',$2,false),set_config('test.role',$3,false),set_config('test.session',$4,false),set_config('test.mfa',$5,false)",
     [uid, tenant, role, session, mfa],
@@ -62,7 +65,12 @@ async function install(db) {
 }
 
 const snapshot = async (db, t = topic(), c = claims()) =>
-  (await db.query('select safebus_private.tracking_fanout_snapshot($1,$2::jsonb) as state', [t, JSON.stringify(c)])).rows[0].state;
+  (
+    await db.query('select safebus_private.tracking_fanout_snapshot($1,$2::jsonb) as state', [
+      t,
+      JSON.stringify(c),
+    ])
+  ).rows[0].state;
 
 test('fanout SQL authorizes the linked guardian and returns only shared bus state', async (t) => {
   const db = await sharedFeedFixture(t);
@@ -161,6 +169,23 @@ test('a location update wakes the fanout channel after commit', async (t) => {
   );
   const state = await snapshot(db);
   assert.equal(state.latitude, 53.6);
+});
+
+test('the snapshot version advances with the database write even when recordedAt is unchanged', async (t) => {
+  const db = await sharedFeedFixture(t);
+  await install(db);
+  await seed(db);
+  await setViewer(db);
+  const first = await snapshot(db);
+  await db.exec(
+    `update driver_trip_current_locations
+     set latitude=53.7, recorded_at=now(), updated_at=now()+interval '1 second'
+     where driver_trip_id='${id(6)}'`,
+  );
+  const second = await snapshot(db);
+  assert.equal(second.latitude, 53.7);
+  assert.ok(second.version > first.version);
+  assert.ok(Number.isSafeInteger(second.version));
 });
 
 test('the service-supplied JWT claims drive the existing authorization policy', async (t) => {
