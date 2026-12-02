@@ -492,3 +492,21 @@ Local in-process core only, synthetic state, 5-second cadence:
 These are not TCP/TLS socket, database-egress or 60-minute results. The 500,000
 subscriber run used one Node process and no real guardian sessions. Raw output:
 [`evidence/tracking-fanout-local-2026-11-30.json`](evidence/tracking-fanout-local-2026-11-30.json).
+
+### 11.5 Free-tier implication of the 10,000-guardian interpretation
+
+A 10,000-bus, 10,000-guardian fleet is one viewer per bus, not 500,000. It still
+needs 2,000 shared bus reads per second at a 5-second cadence. At an assumed
+500 bytes per delivery including transport overhead:
+
+|   Buses/viewers | Deliveries/s | Data rate | 24/7 egress/month | At 13.3% duty cycle |
+| --------------: | -----------: | --------: | ----------------: | ------------------: |
+| 10,000 / 10,000 |        2,000 |  1.0 MB/s |          2,592 GB |             ~345 GB |
+|       500 / 500 |          100 |   50 KB/s |            130 GB |              ~17 GB |
+|     10,000 / 50 |           10 |    5 KB/s |             13 GB |             ~1.7 GB |
+
+The 13.3% duty cycle is two peak hours at 100% plus six hours at 20%, matching
+the cost model. The Free plan includes 5 GB/month. The 50-total-viewer case can
+fit egress if map tiles and other traffic stay small; 500 and 10,000 guardians
+do not. This is an arithmetic lower bound, not a measured hosted bill. It is
+why the code reduction alone cannot make the 10,000-guardian target fit Free.
