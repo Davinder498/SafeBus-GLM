@@ -1,0 +1,23 @@
+{
+  "projectId": "ckrkfylsyihwouvesypm",
+  "migration": "supabase/migrations/pending/20261130140000_cron_history_bounded_cleanup.sql",
+  "migrationSha256": "6fdbbdc8db6e55bb884efda077972e0543d355a473d34ee750832ac9562fb3a7",
+  "retentionHours": 48,
+  "batchRows": 500,
+  "scheduleBefore": "* * * * *",
+  "scheduleAfter": "2 seconds",
+  "commandMd5Before": [
+    "0f85bbf8fef55dfcc525636c5a6634fc",
+    "b3af6d0df7a9ca40b8bfb025adadb7c8"
+  ],
+  "commandMd5After": "acfa0dd28c7ca1c5115ca57e80c8ec53",
+  "function": "safebus_private.prune_tracking_worker_history()",
+  "job": "safebus-tracking-invalidation-history",
+  "notes": [
+    "Deletes only completed runs older than 48 hours for the tracking jobs.",
+    "Preserves running rows, recent rows and every unrelated job.",
+    "Advances a private run-id cursor over unrelated rows so one job cannot stall a sweep.",
+    "The scheduled deletion does not shrink the physical table; disk reclamation is a separate reviewed VACUUM FULL or pg_repack step.",
+    "Production remains read-only until the protected release is reviewed and approved."
+  ]
+}
