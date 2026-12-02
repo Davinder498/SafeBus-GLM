@@ -22,6 +22,7 @@ function definition(source, name) {
 }
 const id = (n) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
 
+// Runs against an in-process PGlite database; it does not touch hosted data.
 test('BusSafe trip rehearsal contains lifecycle notifications and rolls back with retention enabled', async (t) => {
   const db = await createUnifiedNotificationDb();
   t.after(() => db.close());
