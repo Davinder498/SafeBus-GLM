@@ -86,6 +86,8 @@ test('candidate credentials are restricted to the reviewed Recovery job', async 
     'SAFEBUS_RECOVERY_EXPERIMENT_AUTH_SECRET',
   ]));
   assert.match(measurement, /name: recovery-candidate-/);
+  assert.match(measurement, /SAFEBUS_RELAY_VIEWERS_PER_BUS: '50'/);
+  assert.match(measurement, /run: node scripts\/run-recovery-relay-viewers\.mjs/);
 });
 
 test('only the configured actor can request an automatic bounded Recovery profile', async (t) => {
@@ -131,6 +133,8 @@ test('only the configured actor can request an automatic bounded Recovery profil
     /^buses=10\n[\s\S]*^profile=combined-10$/m);
   assert.match(await run({ GITHUB_EVENT_NAME: 'workflow_dispatch', AUTOMATION_ACTOR_ID: '' }),
     /^buses=10\n[\s\S]*^profile=combined-10$/m);
+  assert.match(await run({ CAPACITY_PROFILE: 'relay-viewers-500', GITHUB_EVENT_NAME: 'workflow_dispatch', AUTOMATION_ACTOR_ID: '' }),
+    /^buses=10\n[\s\S]*^workload=relay_viewers\n[\s\S]*^confirmation=RUN_RECOVERY_RELAY_VIEWERS_500\n[\s\S]*^profile=relay-viewers-500$/m);
   await assert.rejects(run({ AUTOMATION_ACTOR_ID: '' }));
   await assert.rejects(run({}, { actor: { id: 456 } }));
   await assert.rejects(run({}, { path: '.github/workflows/unknown.yml' }));
