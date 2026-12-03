@@ -12,6 +12,11 @@ import {
   capacityAccountCount,
   assertCapacityScope,
 } from '../../scripts/lib/recovery-capacity-cleanup.mjs';
+import {
+  trackingNotifyTriggerSql,
+  installRecoveryGpsBatchFunction,
+  restoreRecoveryGpsBatchFunction,
+} from '../../scripts/lib/recovery-direct-gps-comparison.mjs';
 
 const topic = 'safebus:bus:' + 'a'.repeat(64);
 const row = {
@@ -97,4 +102,54 @@ test('the protected Recovery workflow exposes only the reviewed relay profile', 
   assert.match(workflow, /RUN_RECOVERY_RELAY_VIEWERS_500/);
   assert.match(workflow, /run-recovery-relay-viewers\.mjs/);
   assert.match(workflow, /SAFEBUS_RELAY_VIEWERS_PER_BUS: '50'/);
+});
+
+
+test('the normal relay path uses the database trigger, not a harness notification', async () => {
+  const runner = await readFile(
+    new URL('../../scripts/run-recovery-relay-viewers.mjs', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(runner, /pg_notify/);
+  assert.match(runner, /installRecoveryGpsBatchFunction/);
+  assert.match(runner, /installRecoveryTrackingNotifyTrigger/);
+  assert.match(runner, /manualNotifications: false/);
+  assert.match(runner, /sentPositionsForFleet/);
+  assert.match(runner, /finalSentPositionsBeforeRestart/);
+  const migration = await readFile(
+    new URL('../../supabase/migrations/pending/20261130120000_tracking_fanout.sql', import.meta.url),
+    'utf8',
+  );
+  const trigger = trackingNotifyTriggerSql(migration);
+  assert.match(trigger, /create trigger notify_tracking_fanout_location/);
+  assert.match(trigger, /create trigger notify_tracking_fanout_trip/);
+  assert.doesNotMatch(trigger, /tracking_fanout_authorize/);
+});
+
+test('the batch wrapper is installed and removed with the existing Recovery helper', async () => {
+  const calls = [];
+  const db = {
+    query: async (sql) => {
+      calls.push(sql);
+      if (sql.includes('to_regprocedure($1) is not null as present')) return { rows: [{ present: false }] };
+      if (sql.includes('has_function_privilege')) return { rows: [{ private: true }] };
+      return { rows: [] };
+    },
+  };
+  await installRecoveryGpsBatchFunction(db, { readFile: async () => 'create function synthetic()' });
+  assert.deepEqual(calls[0], 'select to_regprocedure($1) is not null as present');
+  assert.ok(calls.includes('begin'));
+  assert.ok(calls.includes('create function synthetic()'));
+  assert.ok(calls.includes('commit'));
+  const restoreCalls = [];
+  const restoreDb = {
+    query: async (sql) => {
+      restoreCalls.push(sql);
+      if (sql.includes('md5(replace(pg_get_functiondef')) return { rows: [{ absent: true, original: 'a567e385b73bf59ef71a9fc8d47597ad' }] };
+      return { rows: [] };
+    },
+  };
+  await restoreRecoveryGpsBatchFunction(restoreDb);
+  assert.match(restoreCalls[0], /drop function if exists/);
+  assert.ok(restoreCalls.some((sql) => sql.includes('md5(replace(pg_get_functiondef')));
 });

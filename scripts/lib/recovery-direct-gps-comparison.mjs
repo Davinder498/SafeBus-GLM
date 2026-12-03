@@ -17,6 +17,81 @@ import { createSupabaseClaimsVerifier, createDirectBatchWriter,
   createDirectGpsBatcher, createDirectGpsServer } from '../../services/tracking-ingestion/direct-batch.mjs';
 
 const signature='safebus_private.ingest_verified_driver_location_batch(jsonb)';
+const BATCH_SQL='services/tracking-ingestion/direct-batch.sql';
+const TRACKING_NOTIFY_MIGRATION='supabase/migrations/pending/20261130120000_tracking_fanout.sql';
+
+/** Install the reviewed candidate-only batch wrapper into the isolated Recovery DB. */
+export async function installRecoveryGpsBatchFunction(db,{readFile=path=>fs.readFile(path,'utf8')}={}) {
+  const {rows:[existing]}=await db.query('select to_regprocedure($1) is not null as present',[signature]);
+  if(existing?.present)throw Error('DIRECT_GPS_BATCH_PRESENT');
+  await db.query('begin');
+  try{
+    await db.query("set local lock_timeout='1s';set local statement_timeout='5s'");
+    await db.query(await readFile(BATCH_SQL));
+    const {rows:[r]}=await db.query(`select
+      not has_function_privilege('anon',$1,'EXECUTE') and
+      not has_function_privilege('authenticated',$1,'EXECUTE') and
+      not has_function_privilege('service_role',$1,'EXECUTE') as private`,[signature]);
+    if(!r?.private)throw Error('DIRECT_GPS_ACL');
+    await db.query('commit');
+  }catch(error){await db.query('rollback').catch(()=>{});throw error;}
+}
+
+/** Remove only the wrapper this run installed and prove the original RPC is intact. */
+export async function restoreRecoveryGpsBatchFunction(db) {
+  await db.query('drop function if exists '+signature);
+  const {rows:[r]}=await db.query(`select
+    to_regprocedure($1) is null as absent,
+    md5(replace(pg_get_functiondef(to_regprocedure($2)),chr(13),'')) as original`,
+    [signature,GPS_RPC_SIGNATURE]);
+  if(!r?.absent||r.original!==GPS_ORIGINAL_MD5)throw Error('DIRECT_GPS_RESTORE_FAILED');
+}
+
+/** Extract only the reviewed wake-up trigger from the pending fan-out migration. */
+export function trackingNotifyTriggerSql(migration) {
+  const start=migration.indexOf('create or replace function safebus_private.notify_tracking_fanout()');
+  const end=migration.indexOf('grant usage on schema safebus_private',start);
+  const sql=start>=0&&end>start?migration.slice(start,end):'';
+  if(!sql.includes('create trigger notify_tracking_fanout_location')||
+    !sql.includes('create trigger notify_tracking_fanout_trip'))
+    throw Error('RELAY_TRIGGER_SQL_INVALID');
+  return sql;
+}
+
+/** Install the same commit-time wake-up trigger the protected release will use. */
+export async function installRecoveryTrackingNotifyTrigger(db,{readFile=path=>fs.readFile(path,'utf8')}={}) {
+  const sql=trackingNotifyTriggerSql(await readFile(TRACKING_NOTIFY_MIGRATION));
+  const {rows:[existing]}=await db.query(`select
+    to_regprocedure('safebus_private.notify_tracking_fanout()') is null as function_absent,
+    not exists(select 1 from pg_trigger where tgname='notify_tracking_fanout_location' and not tgisinternal) as location_absent,
+    not exists(select 1 from pg_trigger where tgname='notify_tracking_fanout_trip' and not tgisinternal) as trip_absent`);
+  if(!existing?.function_absent||!existing?.location_absent||!existing?.trip_absent)
+    throw Error('RELAY_TRIGGER_PRESENT');
+  await db.query('begin');
+  try{
+    await db.query("set local lock_timeout='1s';set local statement_timeout='5s'");
+    await db.query(sql);
+    const {rows:[r]}=await db.query(`select
+      to_regprocedure('safebus_private.notify_tracking_fanout()') is not null as function_present,
+      exists(select 1 from pg_trigger where tgname='notify_tracking_fanout_location' and not tgisinternal) as location_present,
+      exists(select 1 from pg_trigger where tgname='notify_tracking_fanout_trip' and not tgisinternal) as trip_present`);
+    if(!r?.function_present||!r?.location_present||!r?.trip_present)
+      throw Error('RELAY_TRIGGER_INSTALL_FAILED');
+    await db.query('commit');
+  }catch(error){await db.query('rollback').catch(()=>{});throw error;}
+}
+
+/** Drop the candidate-only trigger and prove none of it remains. */
+export async function restoreRecoveryTrackingNotifyTrigger(db) {
+  await db.query(`drop trigger if exists notify_tracking_fanout_location on public.driver_trip_current_locations;
+    drop trigger if exists notify_tracking_fanout_trip on public.driver_trips;
+    drop function if exists safebus_private.notify_tracking_fanout()`);
+  const {rows:[r]}=await db.query(`select
+    to_regprocedure('safebus_private.notify_tracking_fanout()') is null as function_absent,
+    not exists(select 1 from pg_trigger where tgname in ('notify_tracking_fanout_location','notify_tracking_fanout_trip') and not tgisinternal) as triggers_absent`);
+  if(!r?.function_absent||!r?.triggers_absent)throw Error('RELAY_TRIGGER_RESTORE_FAILED');
+}
+
 export const DIRECT_GPS_PLAN=Object.freeze({
   buses:100,rounds:10,batchSizes:Object.freeze([10,25,50,100]),
   patterns:Object.freeze(['staggered','synchronized']),batchWaitMs:50,
@@ -335,17 +410,7 @@ export async function runRecoveryDirectGpsComparison({db,scope,drivers,evidence,
   }
   try{
     await quarantineCapacity(db);
-    await db.query('begin');
-    try{
-      await db.query("set local lock_timeout='1s';set local statement_timeout='5s'");
-      await db.query(await fs.readFile('services/tracking-ingestion/direct-batch.sql','utf8'));
-      const {rows:[r]}=await db.query(`select
-        not has_function_privilege('anon',$1,'EXECUTE') and
-        not has_function_privilege('authenticated',$1,'EXECUTE') and
-        not has_function_privilege('service_role',$1,'EXECUTE') as private`,[signature]);
-      if(!r?.private)throw Error('DIRECT_GPS_ACL');
-      await db.query('commit');installed=true;
-    }catch(e){await db.query('rollback').catch(()=>{});throw e;}
+    await installRecoveryGpsBatchFunction(db);installed=true;
     monitor=await connect('safebus-direct-gps-monitor');
     await resizePool(plan.dbConnections);
     const tripIds=drivers.map(d=>d.tripId);
@@ -469,11 +534,9 @@ export async function runRecoveryDirectGpsComparison({db,scope,drivers,evidence,
         if(writePathComparison)await writePathComparison.restore();
       }finally{
         // Remove only the private wrapper created by this isolated run.
-        await db.query('drop function '+signature);
+        await restoreRecoveryGpsBatchFunction(db);
         await capacityQuarantine(db);
       }
-      const {rows:[r]}=await db.query('select to_regprocedure($1) is null as absent,md5(replace(pg_get_functiondef(to_regprocedure($2)),chr(13),\'\')) as original',[signature,GPS_RPC_SIGNATURE]);
-      if(!r?.absent||r.original!==GPS_ORIGINAL_MD5)throw Error('DIRECT_GPS_RESTORE_FAILED');
       evidence.restored=true;
     }
   }

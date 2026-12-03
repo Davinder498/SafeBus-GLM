@@ -30,6 +30,12 @@ import {
   createDirectGpsServer,
   createSupabaseClaimsVerifier,
 } from '../services/tracking-ingestion/direct-batch.mjs';
+import {
+  installRecoveryGpsBatchFunction,
+  restoreRecoveryGpsBatchFunction,
+  installRecoveryTrackingNotifyTrigger,
+  restoreRecoveryTrackingNotifyTrigger,
+} from './lib/recovery-direct-gps-comparison.mjs';
 import { createFanoutCore } from '../services/tracking-fanout/core.mjs';
 import { createFanoutServer } from '../apps/tracking-fanout/server.mjs';
 import {
@@ -102,7 +108,10 @@ let relay;
 let admin;
 let connected = false;
 let armed = false;
+let batchFunctionInstalled = false;
+let notifyTriggerInstalled = false;
 let stage = 'preflight';
+const sentPositions = new Map();
 const accounts = [];
 const fleet = [];
 const devices = [];
@@ -370,7 +379,7 @@ async function openViewers() {
   if (evidence.peakViewers !== plan.viewers) throw Error('RELAY_VIEWER_COUNT');
 }
 
-async function sendFix(busIndex, sequence, notify = true) {
+async function sendFix(busIndex, sequence) {
   const device = devices[busIndex];
   const latitude = 52.26 + busIndex / 10_000 + sequence / 1_000_000;
   const recordedAt = new Date().toISOString();
@@ -401,9 +410,9 @@ async function sendFix(busIndex, sequence, notify = true) {
   if (response.status !== 200 || body?.accepted !== true)
     throw Error('RELAY_GPS_NOT_ACCEPTED');
   const acceptedAt = performance.now();
-  if (notify)
-    await db.query('select pg_notify($1,$2)', ['safebus_tracking', fleet[busIndex].topic]);
-  return { sequence, latitude, longitude: -113.81, recordedAt, acceptedAt };
+  const sent = { sequence, latitude, longitude: -113.81, recordedAt };
+  sentPositions.set(busIndex, sent);
+  return { ...sent, acceptedAt };
 }
 
 async function currentPosition(busIndex) {
@@ -424,6 +433,32 @@ async function currentPosition(busIndex) {
     longitude: Number(row.longitude),
     recordedAt: new Date(row.recorded_at).toISOString(),
   };
+}
+
+function sentPositionsForFleet() {
+  const positions = {};
+  for (let index = 0; index < plan.buses; index++)
+    positions[fleet[index].topic] = sentPositions.get(index);
+  return positions;
+}
+
+async function databasePositions() {
+  const positions = {};
+  for (let index = 0; index < plan.buses; index++)
+    positions[fleet[index].topic] = await currentPosition(index);
+  return positions;
+}
+
+function databaseMismatches(actual, expected) {
+  const mismatches = [];
+  for (const [topic, target] of Object.entries(expected)) {
+    const observed = actual?.[topic];
+    if (!observed) mismatches.push({ topic, reason: 'missing' });
+    else if (observed.sequence !== target.sequence) mismatches.push({ topic, reason: 'sequence' });
+    else if (observed.latitude !== target.latitude) mismatches.push({ topic, reason: 'latitude' });
+    else if (observed.longitude !== target.longitude) mismatches.push({ topic, reason: 'longitude' });
+  }
+  return mismatches;
 }
 
 async function readFallback(viewer) {
@@ -477,11 +512,11 @@ try {
   stage = 'relay-schema';
   const schema = await db.query(`select
     to_regprocedure('safebus_private.can_receive_bus_tracking(text)') is not null as can_receive,
-    to_regprocedure('safebus_private.ingest_verified_driver_location_batch(jsonb)') is not null as receiver_batch,
+    to_regprocedure('safebus_private.ingest_verified_driver_location_batch(jsonb)') is null as receiver_batch_absent,
     to_regclass('safebus_private.driver_tracking_state') is not null as tracking_state,
     to_regprocedure('public.get_guardian_bus_visibility_v2()') is not null as fallback_rpc`);
   const required = schema.rows[0];
-  if (!required?.can_receive || !required?.receiver_batch || !required?.tracking_state || !required?.fallback_rpc)
+  if (!required?.can_receive || !required?.receiver_batch_absent || !required?.tracking_state || !required?.fallback_rpc)
     throw Error('RELAY_VIEWER_SCHEMA_REQUIRED');
   schemaFingerprint = await calculateSchemaFingerprint(db);
   evidence.schemaFingerprint = schemaFingerprint;
@@ -562,6 +597,18 @@ try {
   stage = 'cleanup-rehearsal';
   await cleanupCapacity(db, scope, true);
   phase('fixtures-and-cleanup-rehearsal');
+  stage = 'recovery-setup';
+  await capacityQuarantine(db);
+  await installRecoveryGpsBatchFunction(db);
+  batchFunctionInstalled = true;
+  await installRecoveryTrackingNotifyTrigger(db);
+  notifyTriggerInstalled = true;
+  evidence.recoverySetup = {
+    gpsBatchFunction: 'installed',
+    notificationTrigger: 'installed',
+    manualNotifications: false,
+  };
+  phase('gps-batch-and-notification-trigger-installed');
   stage = 'sign-in';
   const login = createCapacityLogin({
     signal: stop.signal,
@@ -648,21 +695,26 @@ try {
     10_000,
     'round three delivery',
   );
-  const expectedBeforeRestart = {};
-  for (let index = 0; index < plan.buses; index++)
-    expectedBeforeRestart[fleet[index].topic] = await currentPosition(index);
-  evidence.finalPositionsBeforeRestart = expectedBeforeRestart;
+  const expectedBeforeRestart = sentPositionsForFleet();
+  const databaseBeforeRestart = await databasePositions();
+  evidence.finalSentPositionsBeforeRestart = expectedBeforeRestart;
+  evidence.finalDatabasePositionsBeforeRestart = databaseBeforeRestart;
+  evidence.finalDatabaseMismatchesBeforeRestart = databaseMismatches(
+    databaseBeforeRestart,
+    expectedBeforeRestart,
+  );
   evidence.finalPositionMismatchesBeforeRestart = relayViewerMismatches(
     viewers,
     expectedBeforeRestart,
   );
-  if (evidence.finalPositionMismatchesBeforeRestart.length)
+  if (evidence.finalDatabaseMismatchesBeforeRestart.length ||
+      evidence.finalPositionMismatchesBeforeRestart.length)
     throw Error('RELAY_FINAL_POSITION_MISMATCH');
 
   stage = 'relay-interruption';
   await stopRelay(relay);
   relay = null;
-  const interrupted = await sendFix(0, 4, false);
+  const interrupted = await sendFix(0, 4);
   const fallbackStarted = performance.now();
   let fallback = null;
   let fallbackPolls = 0;
@@ -693,15 +745,20 @@ try {
     'restart catch-up',
   );
   evidence.restartCatchUpMs = performance.now() - fallbackStarted;
-  const expectedAfterRestart = {};
-  for (let index = 0; index < plan.buses; index++)
-    expectedAfterRestart[fleet[index].topic] = await currentPosition(index);
-  evidence.finalPositionsAfterRestart = expectedAfterRestart;
+  const expectedAfterRestart = sentPositionsForFleet();
+  const databaseAfterRestart = await databasePositions();
+  evidence.finalSentPositionsAfterRestart = expectedAfterRestart;
+  evidence.finalDatabasePositionsAfterRestart = databaseAfterRestart;
+  evidence.finalDatabaseMismatchesAfterRestart = databaseMismatches(
+    databaseAfterRestart,
+    expectedAfterRestart,
+  );
   evidence.finalPositionMismatchesAfterRestart = relayViewerMismatches(
     viewers,
     expectedAfterRestart,
   );
-  if (evidence.finalPositionMismatchesAfterRestart.length)
+  if (evidence.finalDatabaseMismatchesAfterRestart.length ||
+      evidence.finalPositionMismatchesAfterRestart.length)
     throw Error('RELAY_RESTART_POSITION_MISMATCH');
 
   stage = 'revocation';
@@ -727,6 +784,17 @@ try {
   };
   if (!evidence.revokedViewer.stopped || (revoked.last?.sequence ?? 0) >= 5)
     throw Error('RELAY_REVOCATION_FAILED');
+  const expectedFinal = sentPositionsForFleet();
+  const databaseFinal = await databasePositions();
+  evidence.finalSentPositions = expectedFinal;
+  evidence.finalDatabasePositions = databaseFinal;
+  evidence.finalDatabaseMismatches = databaseMismatches(databaseFinal, expectedFinal);
+  evidence.finalPositionMismatches = relayViewerMismatches(
+    viewers.filter((viewer) => viewer !== revoked),
+    expectedFinal,
+  );
+  if (evidence.finalDatabaseMismatches.length || evidence.finalPositionMismatches.length)
+    throw Error('RELAY_FINAL_REVOCATION_POSITION_MISMATCH');
   evidence.peakViewers = Math.max(evidence.peakViewers, viewers.filter((viewer) => viewer.connected).length);
   evidence.completed = true;
   phase('relay-viewers-complete');
@@ -746,6 +814,25 @@ try {
   if (receiverPool) await receiverPool.end().catch(() => {});
   if (pool) await pool.end().catch(() => {});
   await disconnectCapacityClients(accounts);
+  if (connected && (notifyTriggerInstalled || batchFunctionInstalled)) {
+    try {
+      await capacityQuarantine(db);
+      if (notifyTriggerInstalled) {
+        await restoreRecoveryTrackingNotifyTrigger(db);
+        notifyTriggerInstalled = false;
+        evidence.notificationTriggerRestored = true;
+      }
+      if (batchFunctionInstalled) {
+        await restoreRecoveryGpsBatchFunction(db);
+        batchFunctionInstalled = false;
+        evidence.gpsBatchFunctionRestored = true;
+      }
+    } catch (error) {
+      evidence.recoveryRestoreFailure = safeCode(error);
+      process.exitCode = 1;
+      console.error(`Recovery relay restore stopped; code=${safeCode(error)}; inspect before rerun.`);
+    }
+  }
   if (connected && armed) {
     try {
       await quarantineCapacity(db);

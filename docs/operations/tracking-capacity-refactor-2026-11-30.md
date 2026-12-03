@@ -613,15 +613,24 @@ bounded to:
   connections;
 - the actual GPS receiver server (`createDirectGpsServer` with the direct batch
   writer) writing to the Recovery database;
+- the existing Recovery-only batch wrapper setup and cleanup, now shared through
+  `installRecoveryGpsBatchFunction` / `restoreRecoveryGpsBatchFunction`;
+- the reviewed commit-time wake-up trigger extracted from the pending
+  `20261130120000_tracking_fanout.sql`, installed for the run and removed
+  afterwards;
 - the actual fan-out server and coalescing core, with a Recovery read adapter;
 - initial snapshot, three position rounds, relay interruption with fallback
   polling, relay restart catch-up, and scoped revocation;
-- final sequence/coordinate comparison for every connected viewer.
+- final database and viewer coordinates compared with the exact fix each test
+  bus sent, including after restart and after revocation.
 
-The production `tracking_fanout` SQL migration is not installed on Recovery, so
-the hosted harness uses the existing `can_receive_bus_tracking` authorization
-function and current-location tables through an equivalent read adapter. This
-is a relay-path test, not a production migration test.
+The normal GPS path does not call `pg_notify` from the harness. An accepted
+update reaches viewers only if the database trigger fires. A missing trigger or
+listener therefore fails the delivery wait instead of passing on a harness
+notification. The production `tracking_fanout` SQL migration remains uninstalled;
+only its reviewed trigger section is installed temporarily and removed before
+the schema fingerprint check. This is a relay-path test, not a production
+migration test.
 
 Local rehearsal evidence (synthetic, no hosted credentials):
 
@@ -631,7 +640,8 @@ node --test tests/release/tracking-relay-recovery.test.mjs
 # reconciliation, revocation and final positions: pass
 
 node --test tests/release/recovery-relay-viewers.test.mjs
-# profile, scope, snapshot freshness and 500-viewer final comparison: pass
+# profile, scope, snapshot freshness, trigger-only notification and
+# 500-viewer sent-coordinate comparison: pass
 ```
 
 ### 12.3 Hosted run status
