@@ -646,23 +646,26 @@ node --test tests/release/recovery-relay-viewers.test.mjs
 
 ### 12.3 Hosted run status
 
-**Not executed in this checkpoint.** The protected Recovery candidate workflow
-must be dispatched from `main` and the `recovery-capacity` environment requires
-a human reviewer. The available repository token cannot dispatch workflows or
-approve that environment. The exact action is:
+**Not executed in this checkpoint.** Main PR #537 was merged at
+`02424cfa066205a5bd95263bade8a202843ccf61`, and the candidate was updated from
+that resulting `main`. The protected workflow still must be dispatched from
+`main`, and the `recovery-capacity` environment requires a human reviewer. The
+exact action is:
 
-1. The `capacity/recovery-tracking-fanout-capacity` alias is pushed at
-   `6440521ce12af53baba3b1aeb1e34df92a3ddc98`.
+1. Confirm `capacity/recovery-tracking-fanout-capacity` resolves to the current
+   reviewed candidate head, and pass that same SHA as `candidate_sha`.
 2. Dispatch `Test Recovery capacity candidate` from `main` with
-   `candidate_branch=capacity/recovery-tracking-fanout-capacity`, the exact
-   commit as `candidate_sha`, and `profile=relay-viewers-500`.
+   `candidate_branch=capacity/recovery-tracking-fanout-capacity`,
+   the exact commit as `candidate_sha`, and `profile=relay-viewers-500`.
 3. Approve the `recovery-capacity` environment review.
 4. Attach the `recovery-candidate-<run_id>` artifact and its `evidence.json`.
+5. Check `evidence.recoverySetup.manualNotifications=false`, the round-two and
+   round-three delivery waits, `finalPositionMismatches*` and
+   `finalDatabaseMismatches*` before accepting the result.
 
-The available token attempted the dispatch and received HTTP 403 from
-`/repos/Davinder498/SafeBus-GLM/actions/workflows/.../dispatches`. A maintainer
-with Actions write permission must dispatch; the environment reviewer must
-approve.
+The available token can merge the reviewed main PR but has not been shown to
+have Actions dispatch permission. A maintainer with Actions write permission
+must dispatch; the environment reviewer must approve.
 
 The highest measured result in this checkpoint is therefore the local
 10-bus/500-connection relay rehearsal. It is **not** a hosted 10,000-bus or
