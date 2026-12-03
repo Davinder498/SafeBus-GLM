@@ -62,8 +62,8 @@ const location: GuardianStudentLiveBusLocation = {
   locationState: 'fresh',
   latitude: 51,
   longitude: -114,
-  locationRecordedAt: '2026-09-18T15:00:00Z',
-  locationAgeSeconds: 10,
+  locationRecordedAt: new Date().toISOString(),
+  locationAgeSeconds: 0,
   etaStatus: null,
   etaLabel: null,
   studentTripStatus: 'not_picked_up',
@@ -357,4 +357,38 @@ it('summary screens ignore legacy GPS, poll with jitter, and immediately recheck
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
   await act(async () => mocks.invalidate('change'));
   expect(mocks.fetch).toHaveBeenCalledTimes(3);
+});
+
+it('expires a fresh map position while open and restores it on a genuinely fresh update', async () => {
+  await render();
+  if (result.state.kind !== 'ready') throw new Error('expected ready state');
+  expect(result.state.locations[0]).toMatchObject({
+    locationState: 'fresh',
+    latitude: 51,
+    longitude: -114,
+  });
+
+  await advance(121_000);
+  if (result.state.kind !== 'ready') throw new Error('expected ready state');
+  expect(result.state.locations[0]).toMatchObject({
+    locationState: 'stale',
+    latitude: null,
+    longitude: null,
+  });
+
+  const fresh = {
+    ...location,
+    latitude: 52,
+    longitude: -113,
+    locationRecordedAt: new Date().toISOString(),
+  };
+  mocks.fetch.mockResolvedValue([fresh]);
+  await act(async () => mocks.sharedInvalidate('location'));
+  await advance(3_000);
+  if (result.state.kind !== 'ready') throw new Error('expected ready state');
+  expect(result.state.locations[0]).toMatchObject({
+    locationState: 'fresh',
+    latitude: 52,
+    longitude: -113,
+  });
 });

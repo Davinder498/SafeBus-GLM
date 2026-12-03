@@ -7,6 +7,9 @@ import type { GuardianStudentLiveBusLocation } from '@/types/guardianLiveBusLoca
  */
 export const TRACKING_FANOUT_ENABLED = false;
 export const TRACKING_FANOUT_PATH = '/tracking/live';
+/** Matches the existing administrative and guardian two-minute GPS boundary. */
+export const LOCATION_FRESH_MS = 120_000;
+const FUTURE_TOLERANCE_MS = 30_000;
 
 export interface FanoutSnapshot {
   topic: string;
@@ -80,6 +83,36 @@ function parsedTime(value: string | null): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function sampleIsFresh(recorded: number | null, now: number): boolean {
+  return (
+    recorded !== null &&
+    now - recorded <= LOCATION_FRESH_MS &&
+    recorded - now <= FUTURE_TOLERANCE_MS
+  );
+}
+
+/** Browser-side guard for positions that were fresh when fetched but age while
+ * the map remains open. A fresh state is only kept while the sample is within
+ * the existing two-minute boundary. */
+export function applyBrowserFreshness(
+  locations: readonly GuardianStudentLiveBusLocation[],
+  now = Date.now(),
+): GuardianStudentLiveBusLocation[] {
+  return locations.map((location) => {
+    if (location.locationState !== 'fresh') return location;
+    const recorded = parsedTime(location.locationRecordedAt);
+    if (sampleIsFresh(recorded, now)) return location;
+    return {
+      ...location,
+      locationState: 'stale',
+      latitude: null,
+      longitude: null,
+      locationAgeSeconds:
+        recorded === null ? null : Math.max(0, Math.round((now - recorded) / 1000)),
+    };
+  });
+}
+
 /** Merge only shared bus state. Student names, ETA and stop detail stay from
  * the last authorized RPC. A stale/missing/inactive marker is authoritative
  * even when its last sample is not newer, so cached coordinates cannot revive
@@ -111,12 +144,14 @@ export function mergeFanoutSnapshot(
       (locationRecorded === null || snapshotRecorded >= locationRecorded)
         ? snapshotRecorded
         : locationRecorded;
+    const effectiveState =
+      locationState === 'fresh' && !sampleIsFresh(snapshotRecorded, now) ? 'stale' : locationState;
     return {
       ...location,
       hasActiveTrip: snapshot.tripStatus === 'active' || location.hasActiveTrip,
-      locationState,
-      latitude: locationState === 'fresh' ? snapshot.latitude : null,
-      longitude: locationState === 'fresh' ? snapshot.longitude : null,
+      locationState: effectiveState,
+      latitude: effectiveState === 'fresh' ? snapshot.latitude : null,
+      longitude: effectiveState === 'fresh' ? snapshot.longitude : null,
       locationRecordedAt:
         recorded === null ? location.locationRecordedAt : new Date(recorded).toISOString(),
       locationAgeSeconds:

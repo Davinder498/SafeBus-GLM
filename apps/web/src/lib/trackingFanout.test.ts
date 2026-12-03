@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  applyBrowserFreshness,
   mergeFanoutSnapshot,
   parseFanoutSnapshot,
   parseSseFrame,
@@ -133,6 +134,59 @@ describe('merging shared state', () => {
       latitude: null,
       longitude: null,
       locationAgeSeconds: 180,
+    });
+  });
+
+  it('does not revive a three-minute-old cached position from a one-second-newer fresh snapshot', () => {
+    const cached = {
+      ...base,
+      locationState: 'stale' as const,
+      latitude: null,
+      longitude: null,
+      locationRecordedAt: '2026-11-30T12:00:00.000Z',
+      locationAgeSeconds: 180,
+    };
+    const merged = mergeFanoutSnapshot(
+      [cached],
+      snapshot({
+        recordedAt: '2026-11-30T12:00:01.000Z',
+        latitude: 51.2,
+        longitude: -114.2,
+        locationState: 'fresh',
+      }),
+      Date.parse('2026-11-30T12:03:00.000Z'),
+    );
+    expect(merged[0]).toMatchObject({
+      locationState: 'stale',
+      latitude: null,
+      longitude: null,
+      locationAgeSeconds: 179,
+    });
+  });
+
+  it('expires an open-map position after two minutes and restores it on a fresh update', () => {
+    const expired = applyBrowserFreshness([base], Date.parse('2026-11-30T12:02:01.000Z'));
+    expect(expired[0]).toMatchObject({
+      locationState: 'stale',
+      latitude: null,
+      longitude: null,
+      locationAgeSeconds: 121,
+    });
+    const restored = applyBrowserFreshness(
+      [expired[0]],
+      Date.parse('2026-11-30T12:02:01.000Z'),
+    );
+    expect(restored[0].locationState).toBe('stale');
+    const merged = mergeFanoutSnapshot(
+      restored,
+      snapshot({ recordedAt: '2026-11-30T12:02:00.000Z', latitude: 51.3, longitude: -114.3 }),
+      Date.parse('2026-11-30T12:02:01.000Z'),
+    );
+    expect(merged[0]).toMatchObject({
+      locationState: 'fresh',
+      latitude: 51.3,
+      longitude: -114.3,
+      locationAgeSeconds: 1,
     });
   });
 });

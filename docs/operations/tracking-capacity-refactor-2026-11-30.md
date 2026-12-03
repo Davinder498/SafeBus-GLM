@@ -3,7 +3,7 @@
 Date: 2026-11-30  
 Base: `main` at `3d05b52875f613eb331a353f79ef90b31dbd86c3` (includes PR #533 and `apps/tracking-receiver`)  
 Branch: `engineering/tracking-fanout-capacity`  
-Status: **local implementation and local measurements complete; hosted 10,000-bus run not executed.** This is not commercial-readiness evidence.
+Status: **local implementation and local measurements complete; hosted 10,000-bus run and hosted 10-bus/500-viewer relay run not executed.** This is not commercial-readiness evidence.
 
 ## 0. First checkpoint
 
@@ -571,3 +571,86 @@ the cost model. The Free plan includes 5 GB/month. The 50-total-viewer case can
 fit egress if map tiles and other traffic stay small; 500 and 10,000 guardians
 do not. This is an arithmetic lower bound, not a measured hosted bill. It is
 why the code reduction alone cannot make the 10,000-guardian target fit Free.
+
+## 12. Map freshness and bounded Recovery relay verification — 2026-11-30
+
+Checkpoint `main`: `5c7959505d26ea97b3df084db691b0dbe9dc127c`. Branch before
+this change: `a1914560ace5299da4deec7dc06a22a52074ee07`.
+
+### 12.1 Map freshness defect
+
+The shared map merged a snapshot marked `fresh` even when the sample itself was
+older than the existing two-minute GPS boundary. A cached position three
+minutes old could therefore look live when it was only one second newer than
+the database's stale marker.
+
+The browser now applies the same boundary as the server:
+
+- `applyBrowserFreshness` in `apps/web/src/lib/trackingFanout.ts` converts a
+  `fresh` location older than 120 seconds (or more than 30 seconds in the
+  future) to `stale` and removes its coordinates.
+- `mergeFanoutSnapshot` refuses to revive cached coordinates from a fresh
+  snapshot whose sample is already older than the boundary.
+- `useGuardianLiveBusLocations` re-evaluates the boundary every five seconds
+  while the map is open, so an idle map expires without a new network event.
+- A genuinely fresh update restores the marker normally.
+
+Tests cover the exact one-second-newer stale case, idle expiry while the map is
+open, and recovery from a genuinely fresh sample:
+
+```bash
+cd apps/web
+corepack pnpm exec vitest run src/lib/trackingFanout.test.ts src/hooks/useGuardianLiveBusLocations.test.tsx
+```
+
+### 12.2 Bounded Recovery relay profile
+
+`run-recovery-candidate.yml` now exposes `relay-viewers-500`. It is deliberately
+bounded to:
+
+- 10 synthetic buses in the Recovery project;
+- 50 synthetic guardian accounts per bus, 500 simultaneous authorized SSE
+  connections;
+- the actual GPS receiver server (`createDirectGpsServer` with the direct batch
+  writer) writing to the Recovery database;
+- the actual fan-out server and coalescing core, with a Recovery read adapter;
+- initial snapshot, three position rounds, relay interruption with fallback
+  polling, relay restart catch-up, and scoped revocation;
+- final sequence/coordinate comparison for every connected viewer.
+
+The production `tracking_fanout` SQL migration is not installed on Recovery, so
+the hosted harness uses the existing `can_receive_bus_tracking` authorization
+function and current-location tables through an equivalent read adapter. This
+is a relay-path test, not a production migration test.
+
+Local rehearsal evidence (synthetic, no hosted credentials):
+
+```bash
+node --test tests/release/tracking-relay-recovery.test.mjs
+# 10 buses, 500 connections, missed-publish reconciliation, restart
+# reconciliation, revocation and final positions: pass
+
+node --test tests/release/recovery-relay-viewers.test.mjs
+# profile, scope, snapshot freshness and 500-viewer final comparison: pass
+```
+
+### 12.3 Hosted run status
+
+**Not executed in this checkpoint.** The protected Recovery candidate workflow
+must be dispatched from `main` and the `recovery-capacity` environment requires
+a human reviewer. The available repository token cannot dispatch workflows or
+approve that environment. The exact action is:
+
+1. Create a `capacity/recovery-*` alias branch at the exact implementation
+   commit (the protected workflow accepts only that branch pattern):
+   `git push origin HEAD:capacity/recovery-tracking-fanout-capacity`.
+2. Dispatch `Test Recovery capacity candidate` from `main` with
+   `candidate_branch=capacity/recovery-tracking-fanout-capacity`, the exact
+   commit as `candidate_sha`, and `profile=relay-viewers-500`.
+3. Approve the `recovery-capacity` environment review.
+4. Attach the `recovery-candidate-<run_id>` artifact and its `evidence.json`.
+
+The highest measured result in this checkpoint is therefore the local
+10-bus/500-connection relay rehearsal. It is **not** a hosted 10,000-bus or
+500,000-socket result and does not change the cost table or the Free-plan
+blockers in sections 5, 6 and 9.

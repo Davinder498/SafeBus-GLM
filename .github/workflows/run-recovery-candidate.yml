@@ -16,7 +16,7 @@ on:
         description: Bounded synthetic workload
         required: true
         type: choice
-        options: [combined-10, direct-gps-100, direct-gps-500]
+        options: [combined-10, relay-viewers-500, direct-gps-100, direct-gps-500]
   workflow_run:
     workflows: [Request Recovery candidate test]
     types: [completed]
@@ -72,6 +72,8 @@ jobs:
           case "$CAPACITY_PROFILE" in
             combined-10)
               printf '%s\n' 'buses=10' 'workload=combined' 'confirmation=RUN_RECOVERY_CAPACITY' ;;
+            relay-viewers-500)
+              printf '%s\n' 'buses=10' 'workload=relay_viewers' 'confirmation=RUN_RECOVERY_RELAY_VIEWERS_500' ;;
             direct-gps-100)
               printf '%s\n' 'buses=100' 'workload=android_gps_direct_compare' 'confirmation=RUN_RECOVERY_DIRECT_GPS_100' ;;
             direct-gps-500)
@@ -123,6 +125,7 @@ jobs:
             tests/release/recovery-candidate-workflow.test.mjs \
             tests/release/recovery-capacity.test.mjs \
             tests/release/recovery-capacity-lifecycle.test.mjs \
+            tests/release/recovery-relay-viewers.test.mjs \
             tests/release/security-config.test.mjs \
             tests/release/direct-gps-batch.test.mjs
 
@@ -130,7 +133,7 @@ jobs:
     name: Review and measure exact candidate
     needs: validate-candidate
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ needs.validate-candidate.outputs.buses == '500' && 80 || 45 }}
+    timeout-minutes: ${{ needs.validate-candidate.outputs.workload == 'relay_viewers' && 60 || (needs.validate-candidate.outputs.buses == '500' && 80) || 45 }}
     # Share the lock with the existing Recovery workflows so fixtures cannot overlap.
     concurrency:
       group: production-release
@@ -206,6 +209,7 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Measure and clean up synthetic Recovery workload
+        if: needs.validate-candidate.outputs.workload != 'relay_viewers'
         env:
           SAFEBUS_RECOVERY_CANDIDATE: 'true'
           SAFEBUS_RELEASE_SHA: ${{ needs.validate-candidate.outputs.sha }}
@@ -217,6 +221,21 @@ jobs:
           SAFEBUS_CAPACITY_PUBLISHABLE_KEY: ${{ vars.SAFEBUS_RECOVERY_EXPERIMENT_PUBLISHABLE_KEY }}
           SAFEBUS_CAPACITY_DATABASE_CA_CERT: ${{ vars.SAFEBUS_RECOVERY_EXPERIMENT_DATABASE_CA_CERT }}
         run: node scripts/run-recovery-capacity.mjs
+      - name: Measure and clean up synthetic Recovery relay viewers
+        if: needs.validate-candidate.outputs.workload == 'relay_viewers'
+        env:
+          SAFEBUS_RECOVERY_CANDIDATE: 'true'
+          SAFEBUS_RELEASE_SHA: ${{ needs.validate-candidate.outputs.sha }}
+          SAFEBUS_CAPACITY_BUSES: ${{ needs.validate-candidate.outputs.buses }}
+          SAFEBUS_CAPACITY_WORKLOAD: ${{ needs.validate-candidate.outputs.workload }}
+          SAFEBUS_CAPACITY_CONFIRM: ${{ needs.validate-candidate.outputs.confirmation }}
+          SAFEBUS_RELAY_BUSES: '10'
+          SAFEBUS_RELAY_VIEWERS_PER_BUS: '50'
+          SAFEBUS_CAPACITY_DATABASE_URL: ${{ secrets.SAFEBUS_RECOVERY_EXPERIMENT_DATABASE_URL }}
+          SAFEBUS_CAPACITY_AUTH_SECRET: ${{ secrets.SAFEBUS_RECOVERY_EXPERIMENT_AUTH_SECRET }}
+          SAFEBUS_CAPACITY_PUBLISHABLE_KEY: ${{ vars.SAFEBUS_RECOVERY_EXPERIMENT_PUBLISHABLE_KEY }}
+          SAFEBUS_CAPACITY_DATABASE_CA_CERT: ${{ vars.SAFEBUS_RECOVERY_EXPERIMENT_DATABASE_CA_CERT }}
+        run: node scripts/run-recovery-relay-viewers.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

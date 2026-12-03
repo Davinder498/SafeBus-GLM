@@ -3,6 +3,7 @@ import { useAuth } from '@/contexts/useAuth';
 import { supabase } from '@/lib/supabase';
 import {
   TRACKING_FANOUT_ENABLED,
+  applyBrowserFreshness,
   mergeFanoutSnapshot,
   runTrackingFanout,
   type FanoutSnapshot,
@@ -81,13 +82,22 @@ export function useGuardianLiveBusLocations(
     maxRetryMs: surface === 'map' ? 15_000 : 120_000,
     throttleLocationOnly: true,
   });
+  const [freshnessNow, setFreshnessNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (result.state.kind === 'ready') setFreshnessNow(Date.now());
+  }, [result.state]);
+  useEffect(() => {
+    if (result.state.kind !== 'ready') return;
+    const timer = window.setInterval(() => setFreshnessNow(Date.now()), 5_000);
+    return () => window.clearInterval(timer);
+  }, [result.state.kind]);
   const state = useMemo<GuardianLiveBusLocationsLoadState>(() => {
     if (result.state.kind !== 'ready') return result.state;
-    let locations = result.state.data;
+    let locations = applyBrowserFreshness(result.state.data, freshnessNow);
     for (const snapshot of streamed.snapshots.values())
-      locations = mergeFanoutSnapshot(locations, snapshot);
-    return { kind: 'ready', locations };
-  }, [result.state, streamed.snapshots]);
+      locations = mergeFanoutSnapshot(locations, snapshot, freshnessNow);
+    return { kind: 'ready', locations: applyBrowserFreshness(locations, freshnessNow) };
+  }, [result.state, streamed.snapshots, freshnessNow]);
   return {
     ...result,
     state,

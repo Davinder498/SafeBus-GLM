@@ -44,15 +44,15 @@ export const capacityGuards = [
   ].map((t) => [t, 'retention_source_guard']),
   ['profiles', 'protect_final_tenant_admin_delete'],
 ];
-export function capacityAccountCount(buses) {
+export function capacityAccountCount(buses, guardianCount = 50) {
   if (buses === 5000 || buses === 10000) return buses;
-  return [10, 100, 500].includes(buses) ? buses + 51 : 0;
+  return [10, 100, 500].includes(buses) ? buses + guardianCount + 1 : 0;
 }
 export function assertCapacityScope(s) {
   if (
     !/^\d+-\d+$/.test(s.run) ||
-    !capacityAccountCount(s.buses) ||
-    s.emails.length !== capacityAccountCount(s.buses) ||
+    !capacityAccountCount(s.buses, s.guardianCount ?? 50) ||
+    s.emails.length !== capacityAccountCount(s.buses, s.guardianCount ?? 50) ||
     s.tenantIds.length !== 2 ||
     new Set(s.tenantIds).size !== 2 ||
     s.tenantIds.some((id) => !/^[0-9a-f-]{36}$/.test(id)) ||
