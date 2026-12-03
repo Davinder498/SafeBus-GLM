@@ -641,14 +641,18 @@ must be dispatched from `main` and the `recovery-capacity` environment requires
 a human reviewer. The available repository token cannot dispatch workflows or
 approve that environment. The exact action is:
 
-1. Create a `capacity/recovery-*` alias branch at the exact implementation
-   commit (the protected workflow accepts only that branch pattern):
-   `git push origin HEAD:capacity/recovery-tracking-fanout-capacity`.
+1. The `capacity/recovery-tracking-fanout-capacity` alias is pushed at
+   `6440521ce12af53baba3b1aeb1e34df92a3ddc98`.
 2. Dispatch `Test Recovery capacity candidate` from `main` with
    `candidate_branch=capacity/recovery-tracking-fanout-capacity`, the exact
    commit as `candidate_sha`, and `profile=relay-viewers-500`.
 3. Approve the `recovery-capacity` environment review.
 4. Attach the `recovery-candidate-<run_id>` artifact and its `evidence.json`.
+
+The available token attempted the dispatch and received HTTP 403 from
+`/repos/Davinder498/SafeBus-GLM/actions/workflows/.../dispatches`. A maintainer
+with Actions write permission must dispatch; the environment reviewer must
+approve.
 
 The highest measured result in this checkpoint is therefore the local
 10-bus/500-connection relay rehearsal. It is **not** a hosted 10,000-bus or
