@@ -89,6 +89,14 @@ test('all 500 viewer final positions must match their bus sequence and coordinat
   assert.deepEqual(relayViewerMismatches(viewers, expected), [
     { topic, reason: 'sequence' },
   ]);
+  viewers[49].last = { sequence: 3, latitude: 52.27, longitude: -113.81 };
+  assert.deepEqual(relayViewerMismatches(viewers, expected), [
+    { topic, reason: 'latitude' },
+  ]);
+  viewers[49].last = { sequence: 3, latitude: 52.26, longitude: -113.82 };
+  assert.deepEqual(relayViewerMismatches(viewers, expected), [
+    { topic, reason: 'longitude' },
+  ]);
   assert.deepEqual(delayPercentiles([5, 10, 20, 40]).p99, 40);
 });
 
