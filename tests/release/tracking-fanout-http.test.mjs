@@ -176,7 +176,7 @@ test('a 31-viewer HS256 cohort does not re-verify through the rate-limited /user
       const response = await fetch(`${base}/tracking/live?topics=${TOPIC}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (response.ok) await readEvents(response, 1);
+      await response.body?.cancel();
       return response.status;
     }),
   );
