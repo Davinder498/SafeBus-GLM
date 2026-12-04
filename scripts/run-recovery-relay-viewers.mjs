@@ -919,6 +919,7 @@ try {
   if (evidence.finalDatabaseMismatches.length || evidence.finalPositionMismatches.length)
     throw Error('RELAY_FINAL_REVOCATION_POSITION_MISMATCH');
   evidence.peakViewers = Math.max(evidence.peakViewers, viewers.filter((viewer) => viewer.connected).length);
+  evidence.relayDiagnostics = relay.server.diagnostics();
   evidence.completed = true;
   phase('relay-viewers-complete');
 } catch (error) {

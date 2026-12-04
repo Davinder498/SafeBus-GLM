@@ -724,3 +724,11 @@ The next hosted run must confirm the probe statuses, `jwksKeys`,
 `legacySymmetricSessions`, `relayDiagnostics` and the existing delivery and
 final-position gates. Local evidence does not prove hosted token mode or hosted
 500-socket behavior.
+
+Dispatch attempt on 2026-12-04 for candidate
+`e3a2812ee785a1c39a2adce66510968b4bd624ee` returned HTTP 403:
+`Resource not accessible by personal access token`. The available token can
+push the candidate and update the draft PR but has no Actions dispatch write
+permission. A maintainer with Actions write permission must dispatch; the
+`recovery-capacity` environment reviewer must then approve. No hosted result is
+claimed for this fix.
