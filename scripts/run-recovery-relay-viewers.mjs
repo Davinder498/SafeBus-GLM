@@ -43,6 +43,7 @@ import {
   relayViewerPlan,
   relayViewerPlacement,
   bindRelayAccountToken,
+  withRecoveryRelayFallbackApi,
   relaySnapshotFromRow,
   relayViewerMismatches,
   delayPercentiles,
@@ -463,8 +464,9 @@ function databaseMismatches(actual, expected) {
   return mismatches;
 }
 
-async function readFallback(viewer) {
-  const result = await viewer.client.rpc('get_guardian_bus_visibility_v2');
+async function readFallback(viewer, signal) {
+  const result = await viewer.client.rpc('get_guardian_bus_visibility_v2').abortSignal(signal);
+  if (signal.aborted) throw Error('RELAY_FALLBACK_DEADLINE');
   if (result.error) throw Error('RELAY_FALLBACK_REJECTED');
   const row = Array.isArray(result.data)
     ? result.data.find((value) => value.bus_number === viewer.busNumber)
@@ -718,19 +720,29 @@ try {
   relay = null;
   const interrupted = await sendFix(0, 4);
   const fallbackStarted = performance.now();
+  const settingsResponse = await safeFetch(`${RECOVERY_AUTH_URL}/auth/v1/settings`, {
+    headers: { apikey: process.env.SAFEBUS_CAPACITY_PUBLISHABLE_KEY },
+  });
+  if (!settingsResponse.ok) throw Error('RELAY_FALLBACK_AUTH_SETTINGS_FAILED');
+  const settings = await settingsResponse.json();
   let fallback = null;
   let fallbackPolls = 0;
-  for (let i = 0; i < 40; i++) {
-    assertRunning();
-    fallbackPolls++;
-    fallback = await readFallback(guardians[0]);
-    if (fallback && Date.parse(fallback.location_recorded_at) >= Date.parse(interrupted.recordedAt))
-      break;
-    await delay(250, undefined, { signal: stop.signal });
-  }
+  let fallbackObservedAt;
+  await withRecoveryRelayFallbackApi(db, settings, async () => {
+    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(20_000)]);
+    for (let i = 0; i < 40; i++) {
+      assertRunning();
+      fallbackPolls++;
+      fallback = await readFallback(guardians[0], signal);
+      if (fallback && Date.parse(fallback.location_recorded_at) >= Date.parse(interrupted.recordedAt))
+        break;
+      await delay(250, undefined, { signal });
+    }
+    fallbackObservedAt = performance.now();
+  });
   evidence.fallback = {
     polls: fallbackPolls,
-    delayMs: performance.now() - fallbackStarted,
+    delayMs: fallbackObservedAt - fallbackStarted,
     matched: Boolean(
       fallback &&
         Date.parse(fallback.location_recorded_at) >= Date.parse(interrupted.recordedAt) &&

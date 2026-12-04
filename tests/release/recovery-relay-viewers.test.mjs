@@ -6,6 +6,7 @@ import {
   relayViewerPlan,
   relayViewerPlacement,
   bindRelayAccountToken,
+  withRecoveryRelayFallbackApi,
   relaySnapshotFromRow,
   relayViewerMismatches,
   delayPercentiles,
@@ -81,6 +82,42 @@ test('driver and guardian sessions reach their fixtures and the unlinked account
     bindRelayAccountToken(index, token, devices, guardians);
   assert.deepEqual(devices.map(({ accessToken }) => accessToken), tokens.slice(0, plan.buses));
   assert.deepEqual(guardians.map(({ token }) => token), tokens.slice(plan.buses, -1));
+});
+
+test('Recovery fallback requires the session hook and quarantines API access after a failed read', async () => {
+  let open = false;
+  let hook = 'pgrst.db_pre_request=safebus_private.enforce_active_api_session';
+  const db = {
+    async query(sql) {
+      if (sql.includes('has_schema_privilege')) return { rows: open ? [{}] : [] };
+      if (sql.includes('pg_db_role_setting')) return { rows: [{ setting: hook }] };
+      if (sql.startsWith('grant usage')) open = true;
+      if (sql.startsWith('revoke usage')) open = false;
+      return { rows: [] };
+    },
+  };
+  const authSettings = { disable_signup: true, external: { email: true, phone: false } };
+  assert.equal(await withRecoveryRelayFallbackApi(db, authSettings, async () => {
+    assert.equal(open, true);
+    return 'matched';
+  }), 'matched');
+  assert.equal(open, false);
+  await assert.rejects(withRecoveryRelayFallbackApi(db, authSettings, async () => {
+    assert.equal(open, true);
+    throw Error('fixture read failed');
+  }), /fixture read failed/);
+  assert.equal(open, false);
+  await assert.rejects(
+    withRecoveryRelayFallbackApi(db, { ...authSettings, disable_signup: false },
+      () => assert.fail('unexpected API read')),
+    /RELAY_FALLBACK_AUTH_NOT_ISOLATED/,
+  );
+  hook = 'pgrst.db_pre_request=unexpected';
+  await assert.rejects(
+    withRecoveryRelayFallbackApi(db, authSettings, () => assert.fail('unexpected API read')),
+    /RELAY_FALLBACK_API_HOOK_DRIFT/,
+  );
+  assert.equal(open, false);
 });
 
 test('the relay snapshot preserves fresh coordinates and expires stale samples', () => {

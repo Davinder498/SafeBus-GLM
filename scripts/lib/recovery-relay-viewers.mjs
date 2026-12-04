@@ -1,3 +1,6 @@
+import { capacityQuarantine } from './recovery-capacity-cleanup.mjs';
+import { quarantineCapacity } from './recovery-capacity-lifecycle.mjs';
+
 export const RELAY_VIEWERS_PLAN = Object.freeze({
   buses: 10,
   viewersPerBus: 50,
@@ -27,6 +30,29 @@ export function bindRelayAccountToken(index, token, devices, guardians) {
     devices[index].accessToken = token;
   } else if (index < devices.length + guardians.length) {
     guardians[index - devices.length].token = token;
+  }
+}
+
+export async function withRecoveryRelayFallbackApi(db, authSettings, read) {
+  await capacityQuarantine(db);
+  const { rows: hooks } = await db.query(
+    `select setting from pg_db_role_setting s join pg_roles r on r.oid=s.setrole
+     cross join lateral unnest(s.setconfig) setting
+     where r.rolname='authenticator' and setting like 'pgrst.db_pre_request=%'`,
+  );
+  if (hooks.length !== 1 ||
+      hooks[0].setting !== 'pgrst.db_pre_request=safebus_private.enforce_active_api_session') {
+    throw Error('RELAY_FALLBACK_API_HOOK_DRIFT');
+  }
+  if (authSettings.disable_signup !== true || authSettings.external?.email !== true ||
+      authSettings.external?.phone === true) {
+    throw Error('RELAY_FALLBACK_AUTH_NOT_ISOLATED');
+  }
+  try {
+    await db.query('grant usage on schema public,safebus_private to authenticated');
+    return await read();
+  } finally {
+    await quarantineCapacity(db);
   }
 }
 
