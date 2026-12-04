@@ -41,6 +41,7 @@ import { createFanoutServer } from '../apps/tracking-fanout/server.mjs';
 import {
   RELAY_VIEWERS_PLAN,
   relayViewerPlan,
+  relayViewerPlacement,
   relaySnapshotFromRow,
   relayViewerMismatches,
   delayPercentiles,
@@ -572,13 +573,13 @@ try {
     devices.push(await seedCapacityNativeDevice(db, fleet[i], accounts[i]));
   }
   for (let i = 0; i < plan.viewers; i++) {
-    const busIndex = i % plan.buses;
+    const { busIndex, riderIndex } = relayViewerPlacement(i, plan.buses);
     const account = accounts[plan.buses + i];
     const fixture = await seedCapacityGuardian(
       db,
       fleet[busIndex],
       account,
-      i % plan.viewersPerBus,
+      riderIndex,
     );
     guardians.push({
       ...fixture,

@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   RELAY_VIEWERS_PLAN,
   relayViewerPlan,
+  relayViewerPlacement,
   relaySnapshotFromRow,
   relayViewerMismatches,
   delayPercentiles,
@@ -57,6 +58,17 @@ test('the larger synthetic guardian scope is accepted only with its matching acc
     () => assertCapacityScope({ ...scope, emails: scope.emails.slice(0, 510) }),
     /CAPACITY_SCOPE_INVALID/,
   );
+});
+
+test('every bus gets 50 distinct rider seats in the hosted relay fixture', () => {
+  const plan = relayViewerPlan();
+  const ridersByBus = Array.from({ length: plan.buses }, () => []);
+  for (let i = 0; i < plan.viewers; i++) {
+    const { busIndex, riderIndex } = relayViewerPlacement(i, plan.buses);
+    ridersByBus[busIndex].push(riderIndex + 1);
+  }
+  const expectedSeats = Array.from({ length: plan.viewersPerBus }, (_, i) => i + 1);
+  for (const seats of ridersByBus) assert.deepEqual(seats, expectedSeats);
 });
 
 test('the relay snapshot preserves fresh coordinates and expires stale samples', () => {

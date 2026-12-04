@@ -18,6 +18,10 @@ export function relayViewerPlan(buses = 10, viewersPerBus = 50) {
   };
 }
 
+export function relayViewerPlacement(index, buses) {
+  return { busIndex: index % buses, riderIndex: Math.floor(index / buses) };
+}
+
 const timestamp = (value) => {
   if (value instanceof Date) return value.getTime();
   const parsed = typeof value === 'string' ? Date.parse(value) : NaN;
