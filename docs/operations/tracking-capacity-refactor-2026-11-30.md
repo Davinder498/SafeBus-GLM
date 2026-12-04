@@ -671,3 +671,56 @@ The highest measured result in this checkpoint is therefore the local
 10-bus/500-connection relay rehearsal. It is **not** a hosted 10,000-bus or
 500,000-socket result and does not change the cost table or the Free-plan
 blockers in sections 5, 6 and 9.
+
+### 12.4 Hosted relay failure and auth-verification fix — 2026-12-04
+
+Failing candidate: `aa8a70824346542ed0480eccca413eeac10b4e94`.
+Hosted run: `47435053972`, measurement job `145398393474`, artifact
+`recovery-candidate-47435053972`.
+
+Observed: fixtures, cleanup rehearsal, 511 sign-ins, receiver startup and the
+initial 10-bus GPS stage passed. At `stage=relay`, the first 500-viewer cohort
+attempt threw `RELAY_VIEWER_HTTP`; the old error discarded the response status.
+Cleanup restored both temporary database changes. The artifact does not prove
+whether the status was 401, 403, 429, 503 or another value.
+
+First failing operation in the SSE handler: token verification. The handler
+awaits `verify(bearer)` before authorization. For legacy symmetric Supabase
+access tokens, `getClaims` falls back to `GET /auth/v1/user`; Supabase limits
+that endpoint to 30 requests per five minutes per IP by default. A 500-viewer
+cohort therefore cannot verify each connection that way. The failure is not
+evidence of a guardian-link authorization denial or a connection-limit breach.
+
+Fix in this branch:
+
+- Load the project JWKS once and pass those keys into `getClaims`, so ES256
+  signatures verify locally instead of each connection fetching keys.
+- Cache verified claims per bearer until expiry, bounded by TTL and size.
+- For legacy HS256 sessions, use the exact Auth-issued session token and its
+  claims captured during `signInWithPassword`; the database still performs the
+  real session, role, tenant, guardian-link and bus/trip authorization.
+- Probe one linked guardian and one unlinked account through the actual SSE
+  handler before opening the 500-viewer cohort. The linked probe must return a
+  snapshot; the unlinked probe must return 403.
+- Count sanitized HTTP statuses, verification outcomes, authorization SQLSTATEs
+  and connection-limit events. No tokens, identifiers, payloads or provider
+  messages are recorded.
+- Preserve all 10 buses, 50 viewers per bus, 500 sockets, GPS rounds, fallback,
+  restart, revocation, final-position checks and cleanup.
+
+Local reproduction and regression:
+
+```bash
+node --test tests/release/tracking-fanout-http.test.mjs
+# old server with a 429 verification error: 31/31 requests returned 503
+# fixed trusted HS256 verifier: 31/31 requests returned 200
+# verification and authorization diagnostics: pass
+
+node --test tests/release/recovery-relay-viewers.test.mjs
+node --test tests/release/direct-gps-batch.test.mjs
+```
+
+The next hosted run must confirm the probe statuses, `jwksKeys`,
+`legacySymmetricSessions`, `relayDiagnostics` and the existing delivery and
+final-position gates. Local evidence does not prove hosted token mode or hosted
+500-socket behavior.

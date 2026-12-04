@@ -5,7 +5,7 @@ import test from 'node:test';
 import {once} from 'node:events';
 import {PGlite} from '@electric-sql/pglite';
 import {installed,setup,id,time} from './fixtures/live-tracking-only-db.mjs';
-import {createSupabaseClaimsVerifier,createDirectBatchWriter,createDirectGpsBatcher,createDirectGpsServer,BATCH_TRANSACTION_SETUP}
+import {createSupabaseClaimsVerifier,createCachedClaimsVerifier,loadSupabaseJwks,createDirectBatchWriter,createDirectGpsBatcher,createDirectGpsServer,BATCH_TRANSACTION_SETUP}
   from '../../services/tracking-ingestion/direct-batch.mjs';
 
 import {createReceiver} from '../../apps/tracking-receiver/receiver.mjs';
@@ -84,6 +84,30 @@ const sql=await fs.readFile('services/tracking-ingestion/direct-batch.sql','utf8
 const issuer='https://synthetic.supabase.co/auth/v1';
 const claims=(sub=id(3),session_id=id(70))=>({iss:issuer,aud:'authenticated',role:'authenticated',sub,session_id,aal:'aal1',exp:Math.floor(Date.now()/1000)+600});
 const payload=(run,device,seq,at)=>({p_tracking_token:run.trackingToken,p_device_credential:device.deviceCredential,p_event_id:id(100+seq),p_sequence:seq,p_recorded_at:new Date(at).toISOString(),p_latitude:53.5,p_longitude:-113.5,p_accuracy_m:5,p_heading_deg:null,p_speed_mps:null,p_battery_percent:80,p_connectivity:'offline'});
+test('preloaded JWKS and verified-claim caching avoid repeated Auth key and user calls',async()=>{
+  const issuer='https://example.supabase.co/auth/v1';
+  const keys=[{kid:'key-1',kty:'EC',alg:'ES256'}];
+  const urls=[];
+  const loaded=await loadSupabaseJwks({issuer,fetchImpl:async(url)=>{
+    urls.push(url);
+    return {ok:true,json:async()=>({keys})};
+  }});
+  assert.deepEqual(loaded,keys);
+  assert.deepEqual(urls,[issuer+'/.well-known/jwks.json']);
+  const calls=[];
+  const claims={iss:issuer,aud:'authenticated',role:'authenticated',
+    sub:'00000000-0000-0000-0000-000000000001',
+    session_id:'00000000-0000-0000-0000-000000000002',aal:'aal1',exp:9999999999};
+  const auth={getClaims:async(token,options)=>{calls.push([token,options]);return {data:{claims},error:null};}};
+  const verify=createCachedClaimsVerifier({verify:createSupabaseClaimsVerifier({auth,issuer,keys})});
+  assert.deepEqual(await verify('token'),{sub:claims.sub,session_id:claims.session_id,
+    role:claims.role,aal:claims.aal,exp:claims.exp});
+  assert.deepEqual(await verify('token'),{sub:claims.sub,session_id:claims.session_id,
+    role:claims.role,aal:claims.aal,exp:claims.exp});
+  assert.deepEqual(calls,[['token',{keys}]]);
+  assert.throws(()=>createSupabaseClaimsVerifier({auth,issuer,keys:[{kid:1}]}),/AUTH_CONFIGURATION/);
+});
+
 test('HTTP to embedded PostgreSQL: commit, duplicate, denial, MFA and session revocation',async t=>{
   const db=await installed();t.after(()=>db.close());
   const {run,device}=await setup(db);

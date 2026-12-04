@@ -6,6 +6,8 @@ import {
   relayViewerPlan,
   relayViewerPlacement,
   bindRelayAccountToken,
+  relaySessionClaims,
+  createRelayClaimsVerifier,
   withRecoveryRelayFallbackApi,
   relaySnapshotFromRow,
   relayViewerMismatches,
@@ -82,6 +84,42 @@ test('driver and guardian sessions reach their fixtures and the unlinked account
     bindRelayAccountToken(index, token, devices, guardians);
   assert.deepEqual(devices.map(({ accessToken }) => accessToken), tokens.slice(0, plan.buses));
   assert.deepEqual(guardians.map(({ token }) => token), tokens.slice(plan.buses, -1));
+});
+
+test('legacy HS256 sessions use Auth-issued claims instead of the rate-limited /user endpoint', async () => {
+  const issuer = 'https://example.supabase.co/auth/v1';
+  const sessionId = '00000000-0000-0000-0000-000000000001';
+  const sub = '00000000-0000-0000-0000-000000000002';
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      iss: issuer,
+      aud: 'authenticated',
+      sub,
+      session_id: sessionId,
+      role: 'authenticated',
+      aal: 'aal1',
+      exp: 9999999999,
+    }),
+  ).toString('base64url');
+  const token = `${header}.${payload}.signature`;
+  const claims = relaySessionClaims({ access_token: token }, issuer);
+  assert.deepEqual(claims, { sub, session_id: sessionId, role: 'authenticated', aal: 'aal1', exp: 9999999999 });
+  let remoteCalls = 0;
+  const verify = createRelayClaimsVerifier({
+    trusted: new Map([[token, claims]]),
+    remote: async () => {
+      remoteCalls++;
+      throw Error('AUTH_UNAVAILABLE');
+    },
+  });
+  assert.deepEqual(await verify(token), claims);
+  assert.equal(remoteCalls, 0);
+  assert.equal(await verify(`${header}.${payload}.other`), null);
+  assert.equal(
+    relaySessionClaims({ access_token: token }, 'https://other.supabase.co/auth/v1'),
+    null,
+  );
 });
 
 test('Recovery fallback requires the session hook and quarantines API access after a failed read', async () => {
@@ -185,6 +223,10 @@ test('the normal relay path uses the database trigger, not a harness notificatio
   assert.match(runner, /manualNotifications: false/);
   assert.match(runner, /sentPositionsForFleet/);
   assert.match(runner, /finalSentPositionsBeforeRestart/);
+  assert.match(runner, /RELAY_VIEWER_PROBE_LINKED/);
+  assert.match(runner, /RELAY_VIEWER_PROBE_UNLINKED/);
+  assert.match(runner, /relayDiagnostics/);
+  assert.match(runner, /loadSupabaseJwks/);
   const migration = await readFile(
     new URL('../../supabase/migrations/pending/20261130120000_tracking_fanout.sql', import.meta.url),
     'utf8',

@@ -25,6 +25,35 @@ export function createFanoutServer({
 
   const connections = new Set();
   const startedAt = performance.now();
+  const diagnostics = {
+    statuses: {},
+    verificationUnavailable: 0,
+    verificationDenied: 0,
+    verificationErrorStatuses: {},
+    authorizationErrors: 0,
+    authorizationDenied: 0,
+    authorizationSqlStates: {},
+    connectionLimit: 0,
+    missingBearer: 0,
+    invalidTopic: 0,
+    subscriberFailures: 0,
+  };
+  const countStatus = (status) => {
+    const key = String(status);
+    diagnostics.statuses[key] = (diagnostics.statuses[key] ?? 0) + 1;
+  };
+  const countErrorStatus = (status) => {
+    if (!Number.isInteger(status) || status < 400 || status > 599) return;
+    const key = String(status);
+    diagnostics.verificationErrorStatuses[key] =
+      (diagnostics.verificationErrorStatuses[key] ?? 0) + 1;
+  };
+  const countSqlState = (code) => {
+    if (typeof code !== 'string' || !/^[0-9A-Z]{5}$/.test(code)) return;
+    diagnostics.authorizationSqlStates[code] =
+      (diagnostics.authorizationSqlStates[code] ?? 0) + 1;
+  };
+  const diagnosticsSnapshot = () => structuredClone(diagnostics);
 
   const send = (response) => (subscriber, snapshot, kind) => {
     if (response.destroyed || response.writableEnded) return false;
@@ -66,11 +95,14 @@ export function createFanoutServer({
       return;
     }
     if (request.method !== 'GET' || url.pathname !== '/tracking/live') {
+      countStatus(404);
       response.writeHead(404, { 'Content-Type': 'text/plain' });
       response.end('Not found');
       return;
     }
     if (connections.size >= maxConnections) {
+      diagnostics.connectionLimit++;
+      countStatus(503);
       response.writeHead(503, { 'Retry-After': '5' });
       response.end();
       return;
@@ -78,6 +110,8 @@ export function createFanoutServer({
     const header = request.headers.authorization;
     const bearer = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : null;
     if (!bearer) {
+      diagnostics.missingBearer++;
+      countStatus(401);
       response.writeHead(401);
       response.end();
       return;
@@ -85,12 +119,17 @@ export function createFanoutServer({
     let claims;
     try {
       claims = await verify(bearer);
-    } catch {
+    } catch (error) {
+      diagnostics.verificationUnavailable++;
+      countErrorStatus(error?.authStatus);
+      countStatus(503);
       response.writeHead(503, { 'Retry-After': '5' });
       response.end();
       return;
     }
     if (!claims) {
+      diagnostics.verificationDenied++;
+      countStatus(401);
       response.writeHead(401);
       response.end();
       return;
@@ -100,6 +139,8 @@ export function createFanoutServer({
       .filter((topic) => TOPIC.test(topic))
       .slice(0, maxTopics);
     if (topics.length === 0) {
+      diagnostics.invalidTopic++;
+      countStatus(400);
       response.writeHead(400);
       response.end();
       return;
@@ -112,16 +153,21 @@ export function createFanoutServer({
     for (const topic of topics) {
       try {
         if (await authorize(topic, claims)) authorized.push(topic);
-      } catch {
+      } catch (error) {
         // A database error is not proof of access.
+        diagnostics.authorizationErrors++;
+        countSqlState(error?.code);
       }
     }
     if (authorized.length === 0) {
+      diagnostics.authorizationDenied++;
+      countStatus(403);
       response.writeHead(403);
       response.end();
       return;
     }
 
+    countStatus(200);
     response.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
@@ -164,8 +210,10 @@ export function createFanoutServer({
           granted: true,
         });
         if (result.ok) connection.subscribers.add(result.id);
+        else diagnostics.subscriberFailures++;
       } catch {
         // One failed topic must not close the others.
+        diagnostics.subscriberFailures++;
       }
     }
     if (connection.subscribers.size === 0) {
@@ -190,6 +238,7 @@ export function createFanoutServer({
 
   return {
     server,
+    diagnostics: diagnosticsSnapshot,
     listen(port, host = '127.0.0.1') {
       return new Promise((resolve, reject) => {
         server.once('error', reject);

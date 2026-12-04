@@ -25,10 +25,12 @@ import { quarantineCapacity, disconnectCapacityClients, capacityFetch } from './
 import { checkedCapacityAuth, createCapacityLogin, summarizeCapacitySessionWindow } from './lib/recovery-capacity-auth.mjs';
 import { calculateSchemaFingerprint } from './lib/schema-fingerprint.mjs';
 import {
+  createCachedClaimsVerifier,
   createDirectBatchWriter,
   createDirectGpsBatcher,
   createDirectGpsServer,
   createSupabaseClaimsVerifier,
+  loadSupabaseJwks,
 } from '../services/tracking-ingestion/direct-batch.mjs';
 import {
   installRecoveryGpsBatchFunction,
@@ -43,6 +45,9 @@ import {
   relayViewerPlan,
   relayViewerPlacement,
   bindRelayAccountToken,
+  relaySessionClaims,
+  createRelayClaimsVerifier,
+  decodeRelayJwt,
   withRecoveryRelayFallbackApi,
   relaySnapshotFromRow,
   relayViewerMismatches,
@@ -122,6 +127,8 @@ const guardians = [];
 let viewers = [];
 let controllers = [];
 let schemaFingerprint = null;
+let relayVerify = null;
+const trustedRelayClaims = new Map();
 
 const safeFetch = (input, init) =>
   capacityFetch(input, init, { origin: RECOVERY_AUTH_URL });
@@ -268,7 +275,7 @@ async function startRelay() {
   current.server = createFanoutServer({
     core: current.core,
     authorize: relayAuthorize,
-    verify: createSupabaseClaimsVerifier({ auth: admin.auth, issuer: RECOVERY_AUTH_URL + '/auth/v1' }),
+    verify: relayVerify,
     heartbeatMs: 30_000,
     maxConnections: plan.viewers + 50,
   });
@@ -313,7 +320,13 @@ async function connectViewer(entry) {
       signal: controller.signal,
     },
   );
-  if (!response.ok || !response.body) throw Error('RELAY_VIEWER_HTTP');
+  const status = response.status;
+  (evidence.viewerHttpStatuses ??= {})[status] = (evidence.viewerHttpStatuses[status] ?? 0) + 1;
+  if (!response.ok || !response.body) {
+    const error = Error('RELAY_VIEWER_HTTP');
+    error.status = status;
+    throw error;
+  }
   entry.connected = true;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -362,6 +375,63 @@ async function connectViewer(entry) {
       await reader.cancel().catch(() => {});
     }
   })();
+}
+
+async function probeViewer(entry) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${relay.port}/tracking/live?topics=${encodeURIComponent(entry.topic)}&since=0`,
+      {
+        headers: { Authorization: `Bearer ${entry.token}`, Accept: 'text/event-stream' },
+        signal: controller.signal,
+      },
+    );
+    const result = { status: response.status, event: null };
+    if (response.ok && response.body) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary = buffer.indexOf('\n\n');
+          while (boundary !== -1) {
+            const raw = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            boundary = buffer.indexOf('\n\n');
+            const event = raw
+              .split('\n')
+              .find((line) => line.startsWith('event:'))
+              ?.slice(6)
+              .trim();
+            const data = raw
+              .split('\n')
+              .filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).replace(/^ /, ''))
+              .join('\n');
+            if ((event === 'snapshot' || event === 'update') && data) {
+              try {
+                result.event = { event, data: JSON.parse(data) };
+                return result;
+              } catch {
+                // Malformed frames are not a successful probe.
+              }
+            }
+          }
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+    }
+    return result;
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
 }
 
 async function openViewers() {
@@ -634,20 +704,37 @@ try {
     account.token = session.session.access_token;
     account.expiresAt = session.session.expires_at * 1000;
     bindRelayAccountToken(i, account.token, devices, guardians);
+    const claims = relaySessionClaims(session.session, RECOVERY_AUTH_URL + '/auth/v1');
+    if (!claims) throw Error('RELAY_VIEWER_LOGIN_CLAIMS');
+    trustedRelayClaims.set(account.token, claims);
   }
   const window = summarizeCapacitySessionWindow(accounts, 20 * 60 * 1000);
   evidence.authSetup = { ...(evidence.authSetup ?? {}), sessionWindow: window };
   if (!window.passed) throw Error('RELAY_VIEWER_AUTH_SESSION_WINDOW');
   phase('synthetic-accounts-signed-in');
 
+  stage = 'relay-auth';
+  const issuer = RECOVERY_AUTH_URL + '/auth/v1';
+  const keys = await loadSupabaseJwks({ issuer }).catch(() => []);
+  evidence.authSetup = {
+    ...(evidence.authSetup ?? {}),
+    jwksKeys: keys.length,
+    legacySymmetricSessions: [...trustedRelayClaims.keys()].some(
+      (token) => decodeRelayJwt(token)?.header?.alg?.startsWith('HS'),
+    ),
+  };
+  relayVerify = createCachedClaimsVerifier({
+    verify: createRelayClaimsVerifier({
+      remote: createSupabaseClaimsVerifier({ auth: admin.auth, issuer, keys }),
+      trusted: trustedRelayClaims,
+    }),
+  });
+
   stage = 'receiver';
   receiverPool = new pg.Pool({ ...poolConfig(), max: 4, application_name: 'safebus-recovery-gps-receiver' });
   receiverPool.on('error', () => {});
   gpsBatcher = createDirectGpsBatcher({
-    verify: createSupabaseClaimsVerifier({
-      auth: admin.auth,
-      issuer: RECOVERY_AUTH_URL + '/auth/v1',
-    }),
+    verify: relayVerify,
     write: createDirectBatchWriter({ pool: receiverPool }),
     batchSize: 50,
     maxWaitMs: 50,
@@ -666,6 +753,28 @@ try {
   await delay(100);
   stage = 'relay';
   relay = await startRelay();
+  stage = 'relay-probe';
+  const linkedProbe = await probeViewer(guardians[0]);
+  const unlinkedProbe = await probeViewer({ topic: guardians[0].topic, token: outsider.token });
+  const linkedSnapshot = Number.isSafeInteger(linkedProbe.event?.data?.sequence) &&
+    linkedProbe.event.data.sequence >= 1;
+  evidence.relayProbe = {
+    linkedStatus: linkedProbe.status,
+    linkedSnapshot,
+    unlinkedStatus: unlinkedProbe.status,
+    diagnostics: relay.server.diagnostics(),
+  };
+  if (linkedProbe.status !== 200 || !linkedSnapshot) {
+    const error = Error('RELAY_VIEWER_PROBE_LINKED');
+    error.status = linkedProbe.status;
+    throw error;
+  }
+  if (unlinkedProbe.status !== 403) {
+    const error = Error('RELAY_VIEWER_PROBE_UNLINKED');
+    error.status = unlinkedProbe.status;
+    throw error;
+  }
+  stage = 'relay';
   await openViewers();
   await waitFor(
     () => viewers.every((viewer) => viewer.last?.sequence >= 1),
@@ -815,6 +924,8 @@ try {
 } catch (error) {
   evidence.failedStage = stage;
   evidence.failureCode = deadlineReached ? 'RELAY_VIEWER_DEADLINE' : safeCode(error);
+  if (Number.isInteger(error.status)) evidence.failureStatus = error.status;
+  if (relay?.server) evidence.relayDiagnostics = relay.server.diagnostics();
   if (/^[a-z_][a-z0-9_]{0,79}$/.test(error.constraint ?? ''))
     evidence.failedConstraint = error.constraint;
   process.exitCode = 1;

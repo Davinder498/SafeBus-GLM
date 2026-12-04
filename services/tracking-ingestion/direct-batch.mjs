@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
 
@@ -26,18 +26,41 @@ function validFix(f) {
     ['wifi','cellular','offline','unknown'].includes(f.p_connectivity);
 }
 
-/** Use the existing official Supabase client, configured for the trusted project.
- * getClaims verifies signature (or server-verifies legacy symmetric tokens).
- * Do not substitute a decoder or trust identity in request JSON.
- */
-export function createSupabaseClaimsVerifier({auth,issuer,clock=Date.now}={}) {
-  if(typeof auth?.getClaims!=='function'||typeof issuer!=='string'||!/^https:\/\/[a-z0-9]+\.supabase\.co\/auth\/v1$/.test(issuer))
+const AUTH_ISSUER=/^https:\/\/[a-z0-9]+\.supabase\.co\/auth\/v1$/;
+
+/** Fetch the project's public signing keys once. Passing these keys to
+ * getClaims keeps signature verification local and avoids a cold JWKS fetch
+ * for every simultaneous SSE connection. */
+export async function loadSupabaseJwks({issuer,fetchImpl=fetch,timeoutMs=5000}={}) {
+  if(typeof issuer!=='string'||!AUTH_ISSUER.test(issuer)||typeof fetchImpl!=='function')
     throw Error('AUTH_CONFIGURATION');
+  const response=await fetchImpl(`${issuer}/.well-known/jwks.json`,{
+    headers:{accept:'application/json'},redirect:'error',
+    signal:AbortSignal.timeout(timeoutMs),
+  });
+  if(!response.ok)throw Error('AUTH_JWKS_UNAVAILABLE');
+  const body=await response.json();
+  if(!Array.isArray(body?.keys))throw Error('AUTH_JWKS_INVALID');
+  return body.keys;
+}
+
+/** Use the existing official Supabase client, configured for the trusted project.
+ * getClaims verifies the signature locally when public keys are supplied, or
+ * server-verifies legacy symmetric tokens. Do not substitute a decoder or trust
+ * identity in request JSON.
+ */
+export function createSupabaseClaimsVerifier({auth,issuer,clock=Date.now,keys}={}) {
+  if(typeof auth?.getClaims!=='function'||typeof issuer!=='string'||!AUTH_ISSUER.test(issuer)||
+     (keys!==undefined&&(!Array.isArray(keys)||keys.some(key=>!key||typeof key.kid!=='string'))))
+    throw Error('AUTH_CONFIGURATION');
+  const options=keys?.length?{keys}:undefined;
   return async bearer=>{
-    const {data,error}=await auth.getClaims(bearer);
+    const {data,error}=await auth.getClaims(bearer,options);
     if(error){
       if([400,401,403].includes(error.status)||error.name==='AuthInvalidJwtError')return null;
-      throw Error('AUTH_UNAVAILABLE');
+      const unavailable=Error('AUTH_UNAVAILABLE');
+      if(Number.isInteger(error.status))unavailable.authStatus=error.status;
+      throw unavailable;
     }
     const c=data?.claims;
     if(!c||c.iss!==issuer||c.role!=='authenticated'||
@@ -46,6 +69,27 @@ export function createSupabaseClaimsVerifier({auth,issuer,clock=Date.now}={}) {
        !['aal1','aal2'].includes(c.aal)||!Number.isSafeInteger(c.exp)||c.exp<=clock()/1000||
        (c.nbf!==undefined&&(!Number.isSafeInteger(c.nbf)||c.nbf>clock()/1000)))return null;
     return {sub:c.sub,session_id:c.session_id,role:c.role,aal:c.aal,exp:c.exp};
+  };
+}
+
+/** Cache verified claims per bearer until token expiry (bounded TTL/size).
+ * Reconnects and overlapping probes then reuse the same authorization result. */
+export function createCachedClaimsVerifier({verify,maxEntries=20000,ttlMs=300000,clock=Date.now}={}) {
+  if(typeof verify!=='function'||!Number.isInteger(maxEntries)||maxEntries<1||
+     !Number.isInteger(ttlMs)||ttlMs<1)throw Error('AUTH_CONFIGURATION');
+  const cache=new Map();
+  return async bearer=>{
+    if(typeof bearer!=='string'||!bearer)return null;
+    const key=createHash('sha256').update(bearer).digest('hex');
+    const hit=cache.get(key);
+    if(hit&&hit.expiresAt>clock())return hit.claims;
+    if(hit)cache.delete(key);
+    const claims=await verify(bearer);
+    if(claims&&Number.isSafeInteger(claims.exp)&&claims.exp>clock()/1000){
+      cache.set(key,{claims,expiresAt:Math.min(claims.exp*1000,clock()+ttlMs)});
+      while(cache.size>maxEntries)cache.delete(cache.keys().next().value);
+    }
+    return claims;
   };
 }
 

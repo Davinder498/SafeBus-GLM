@@ -33,6 +33,68 @@ export function bindRelayAccountToken(index, token, devices, guardians) {
   }
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function decodeRelayJwt(token) {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    return {
+      header: JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')),
+      payload: JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Build the verifier claims from a session returned directly by Auth.
+ * Used only for legacy HS256 access tokens, whose /user verification is
+ * IP-rate-limited; the token must match an Auth-issued session exactly. */
+export function relaySessionClaims(session, issuer) {
+  const decoded = decodeRelayJwt(session?.access_token);
+  const claims = decoded?.payload;
+  if (
+    !claims ||
+    claims.iss !== issuer ||
+    claims.role !== 'authenticated' ||
+    !(claims.aud === 'authenticated' ||
+      (Array.isArray(claims.aud) && claims.aud.includes('authenticated'))) ||
+    typeof claims.sub !== 'string' ||
+    !UUID.test(claims.sub) ||
+    typeof claims.session_id !== 'string' ||
+    !UUID.test(claims.session_id) ||
+    !['aal1', 'aal2'].includes(claims.aal) ||
+    !Number.isSafeInteger(claims.exp) ||
+    claims.exp <= Date.now() / 1000
+  )
+    return null;
+  return {
+    sub: claims.sub,
+    session_id: claims.session_id,
+    role: claims.role,
+    aal: claims.aal,
+    exp: claims.exp,
+  };
+}
+
+export function createRelayClaimsVerifier({ remote, trusted, clock = Date.now } = {}) {
+  if (typeof remote !== 'function' || !(trusted instanceof Map))
+    throw new Error('RELAY_VIEWER_VERIFIER_CONFIGURATION');
+  return async (bearer) => {
+    const decoded = decodeRelayJwt(bearer);
+    if (!decoded) return null;
+    const cached = trusted.get(bearer);
+    if (decoded.header?.alg?.startsWith('HS')) {
+      // Supabase Auth's /user endpoint is limited to 30 requests per 5 minutes
+      // per IP. A 500-viewer cohort cannot use it for per-connection checks.
+      return cached && cached.exp > clock() / 1000 ? cached : null;
+    }
+    return remote(bearer);
+  };
+}
+
 export async function withRecoveryRelayFallbackApi(db, authSettings, read) {
   await capacityQuarantine(db);
   const { rows: hooks } = await db.query(
