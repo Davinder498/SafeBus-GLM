@@ -42,6 +42,7 @@ import {
   RELAY_VIEWERS_PLAN,
   relayViewerPlan,
   relayViewerPlacement,
+  bindRelayAccountToken,
   relaySnapshotFromRow,
   relayViewerMismatches,
   delayPercentiles,
@@ -630,7 +631,7 @@ try {
       throw Error('RELAY_VIEWER_LOGIN_MISMATCH');
     account.token = session.session.access_token;
     account.expiresAt = session.session.expires_at * 1000;
-    if (i >= plan.buses) guardians[i - plan.buses].token = account.token;
+    bindRelayAccountToken(i, account.token, devices, guardians);
   }
   const window = summarizeCapacitySessionWindow(accounts, 20 * 60 * 1000);
   evidence.authSetup = { ...(evidence.authSetup ?? {}), sessionWindow: window };

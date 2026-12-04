@@ -22,6 +22,14 @@ export function relayViewerPlacement(index, buses) {
   return { busIndex: index % buses, riderIndex: Math.floor(index / buses) };
 }
 
+export function bindRelayAccountToken(index, token, devices, guardians) {
+  if (index < devices.length) {
+    devices[index].accessToken = token;
+  } else if (index < devices.length + guardians.length) {
+    guardians[index - devices.length].token = token;
+  }
+}
+
 const timestamp = (value) => {
   if (value instanceof Date) return value.getTime();
   const parsed = typeof value === 'string' ? Date.parse(value) : NaN;

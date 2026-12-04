@@ -5,6 +5,7 @@ import {
   RELAY_VIEWERS_PLAN,
   relayViewerPlan,
   relayViewerPlacement,
+  bindRelayAccountToken,
   relaySnapshotFromRow,
   relayViewerMismatches,
   delayPercentiles,
@@ -69,6 +70,17 @@ test('every bus gets 50 distinct rider seats in the hosted relay fixture', () =>
   }
   const expectedSeats = Array.from({ length: plan.viewersPerBus }, (_, i) => i + 1);
   for (const seats of ridersByBus) assert.deepEqual(seats, expectedSeats);
+});
+
+test('driver and guardian sessions reach their fixtures and the unlinked account stays outside the viewer list', () => {
+  const plan = relayViewerPlan();
+  const devices = Array.from({ length: plan.buses }, () => ({ accessToken: undefined }));
+  const guardians = Array.from({ length: plan.viewers }, () => ({ token: null }));
+  const tokens = Array.from({ length: capacityAccountCount(plan.buses, plan.viewers) }, (_, i) => `test-token-${i}`);
+  for (const [index, token] of tokens.entries())
+    bindRelayAccountToken(index, token, devices, guardians);
+  assert.deepEqual(devices.map(({ accessToken }) => accessToken), tokens.slice(0, plan.buses));
+  assert.deepEqual(guardians.map(({ token }) => token), tokens.slice(plan.buses, -1));
 });
 
 test('the relay snapshot preserves fresh coordinates and expires stale samples', () => {
