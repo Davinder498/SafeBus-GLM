@@ -149,17 +149,26 @@ export function createFanoutServer({
     const sinceVersion = Number.isSafeInteger(since) && since > 0 ? since : 0;
 
     // Authorize before opening the stream so an unauthorized request gets 403.
+    // A database failure is not a denial: return 503 so clients retry instead
+    // of caching a false "forbidden" result for a valid subscription.
     const authorized = [];
+    let authorizationUnavailable = false;
     for (const topic of topics) {
       try {
         if (await authorize(topic, claims)) authorized.push(topic);
       } catch (error) {
-        // A database error is not proof of access.
         diagnostics.authorizationErrors++;
         countSqlState(error?.code);
+        if (error?.code !== '42501') authorizationUnavailable = true;
       }
     }
     if (authorized.length === 0) {
+      if (authorizationUnavailable) {
+        countStatus(503);
+        response.writeHead(503, { 'Retry-After': '5' });
+        response.end();
+        return;
+      }
       diagnostics.authorizationDenied++;
       countStatus(403);
       response.writeHead(403);
