@@ -72,6 +72,7 @@ test('candidate credentials are restricted to the reviewed Recovery job', async 
   assert.match(validation, /github\.ref == 'refs\/heads\/main'/);
   assert.match(validation, /github\.event_name == 'repository_dispatch'/);
   assert.match(validation, /github\.event\.client_payload\.candidate_sha/);
+  assert.match(validation, /ref: refs\/heads\/\$\{\{ inputs\.candidate_branch \|\| github\.event\.workflow_run\.head_branch \|\| github\.event\.client_payload\.candidate_branch \}\}/);
   assert.match(validation, /required_reviewers[\s\S]*prevent_self_review == true/);
   assert.doesNotMatch(validation, /mode == "automatic" or/);
   assert.match(validation, /head_repository\.id == github\.event\.repository\.id/);
