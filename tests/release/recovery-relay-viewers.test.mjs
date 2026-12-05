@@ -15,6 +15,8 @@ import {
   withRecoveryRelayFallbackApi,
   relaySnapshotFromRow,
   relayViewerMismatches,
+  retryableViewerStatus,
+  viewerRetryDelayMs,
   delayPercentiles,
 } from '../../scripts/lib/recovery-relay-viewers.mjs';
 import {
@@ -50,6 +52,17 @@ test('the bounded relay profile is exactly ten buses and 500 viewers', () => {
   assert.equal(RELAY_VIEWERS_PLAN.viewers, 500);
   assert.throws(() => relayViewerPlan(11, 50), /RELAY_VIEWER_BUSES_INVALID/);
   assert.throws(() => relayViewerPlan(10, 51), /RELAY_VIEWER_COUNT_INVALID/);
+});
+
+test('viewer reconnects retry only transient statuses with bounded jitter', () => {
+  assert.equal(retryableViewerStatus(503), true);
+  assert.equal(retryableViewerStatus(429), true);
+  assert.equal(retryableViewerStatus(403), false);
+  assert.equal(retryableViewerStatus(200), false);
+  assert.equal(viewerRetryDelayMs(1, () => 0), 250);
+  assert.equal(viewerRetryDelayMs(2, () => 0), 500);
+  assert.equal(viewerRetryDelayMs(10, () => 0), 2_000);
+  assert.throws(() => viewerRetryDelayMs(0), /RELAY_VIEWER_RETRY_ATTEMPT/);
 });
 
 test('the preflight signs a driver, linked guardian and outsider before the remaining accounts', async () => {

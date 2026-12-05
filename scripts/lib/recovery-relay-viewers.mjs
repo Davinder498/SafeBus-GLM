@@ -287,6 +287,15 @@ export function relayViewerMismatches(viewers, expected) {
   return mismatches;
 }
 
+export function retryableViewerStatus(status) {
+  return status === 429 || status === 503;
+}
+
+export function viewerRetryDelayMs(attempt, random = Math.random) {
+  if (!Number.isInteger(attempt) || attempt < 1) throw new Error('RELAY_VIEWER_RETRY_ATTEMPT');
+  return Math.min(2_000, 250 * 2 ** (attempt - 1)) + Math.floor(random() * 250);
+}
+
 export function delayPercentiles(values) {
   const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
   if (sorted.length === 0) return { count: 0, p50: null, p95: null, p99: null, max: null };

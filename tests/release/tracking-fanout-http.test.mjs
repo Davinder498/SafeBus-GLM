@@ -234,3 +234,26 @@ test('verification and authorization failures expose only sanitized diagnostics'
   assert.deepEqual(authorizeFailure.server.diagnostics().authorizationSqlStates, { 42501: 1 });
   assert.equal(JSON.stringify(authorizeFailure.server.diagnostics()).includes('denied'), false);
 });
+
+test('authorization database failures return 503 instead of a false 403', async (t) => {
+  const authorizeFailure = build({
+    authorize: async () => {
+      throw Error('connection reset');
+    },
+  });
+  t.after(async () => {
+    authorizeFailure.core.close();
+    await authorizeFailure.server.close();
+  });
+  const address = await authorizeFailure.server.listen(0);
+  const response = await fetch(
+    `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`,
+    { headers: { Authorization: 'Bearer good' } },
+  );
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('retry-after'), '5');
+  assert.deepEqual(authorizeFailure.server.diagnostics().statuses, { 503: 1 });
+  assert.equal(authorizeFailure.server.diagnostics().authorizationErrors, 1);
+  assert.equal(authorizeFailure.server.diagnostics().authorizationDenied, 0);
+  assert.equal(JSON.stringify(authorizeFailure.server.diagnostics()).includes('reset'), false);
+});
