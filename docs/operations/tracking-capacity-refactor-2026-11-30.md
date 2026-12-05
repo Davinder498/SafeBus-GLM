@@ -778,3 +778,14 @@ Fix:
 The next hosted run must show either 500 `200` viewer streams or a sanitized
 503/retry record that explains the remaining failure. A reduced or mocked run
 is partial evidence only.
+
+Two validation attempts on 2026-12-05 failed before measurement. Run
+`47550858183` used the merged `main` SHA as `candidate_sha`, and the workflow's
+`test "$CANDIDATE_SHA" != "$GITHUB_SHA"` guard rejected it. Run `47551258546`
+used the empty pin commit `2f437d3`; the candidate checks passed, but the
+unauthenticated `GET /repos/.../environments/recovery-capacity` call returned
+`403`. The same endpoint returned `200` from the control workstation, so the
+failure was the runner's unauthenticated API request, not missing environment
+protection. The workflow now requests `actions: read` and sends
+`Authorization: Bearer ${{ github.token }}` with bounded retries for that
+check.
