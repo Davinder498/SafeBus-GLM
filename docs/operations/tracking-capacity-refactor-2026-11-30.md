@@ -3,7 +3,7 @@
 Date: 2026-11-30  
 Base: `main` at `3d05b52875f613eb331a353f79ef90b31dbd86c3` (includes PR #533 and `apps/tracking-receiver`)  
 Branch: `engineering/tracking-fanout-capacity`  
-Status: **local implementation and local measurements complete; hosted 10,000-bus run and hosted 10-bus/500-viewer relay run not executed.** This is not commercial-readiness evidence.
+Status: **local implementation and local measurements complete; PR #534 merged; hosted 10-bus/500-viewer relay run executed and failed on 2026-12-05; hosted 10,000-bus run not executed.** This is not commercial-readiness evidence.
 
 ## 0. First checkpoint
 
@@ -738,3 +738,43 @@ push the candidate and update the draft PR but has no Actions dispatch write
 permission. A maintainer with Actions write permission must dispatch; the
 `recovery-capacity` environment reviewer must then approve. No hosted result is
 claimed for this fix.
+
+### 12.5 Hosted relay run 2026-12-05 — authorization database failure
+
+Run `47462370667` executed the reviewed `relay-viewers-500` profile against
+candidate `c1e8d350a147f5bcf99ae02aad3f40250771f763` (no code difference from
+merged `main`). Artifact: `recovery-candidate-47462370667`.
+
+The preflight passed: 511 synthetic sign-ins, one JWKS key, no legacy symmetric
+sessions, a valid session window, linked probe `200` with a snapshot, and the
+unlinked probe `403`. The failure was in `openViewers`, not in token
+verification or the connection limit:
+
+- `viewerHttpStatuses`: `{ "200": 110, "403": 1 }`.
+- `relayDiagnostics`: `{ "200": 111, "403": 4 }`.
+- `authorizationErrors`: 3. `authorizationDenied`: 4.
+- No SQLSTATE, verification failure, missing bearer, invalid topic, subscriber
+  failure or connection-limit count was recorded.
+- `Promise.all` aborted the remaining connection attempts after the first
+  viewer `403`; only 111 of 500 HTTP results were observed.
+
+The unlinked probe accounts for one of the four denials. Three authorization
+calls threw without a SQLSTATE; the server converted those database failures
+into `403` and the harness treated the first one as a permanent denial. This is
+not evidence that the guardian link was wrong, and it is not a 500-socket
+capacity result.
+
+Fix:
+
+- `apps/tracking-fanout/server.mjs` now returns `503` with `Retry-After: 5` when
+  authorization fails because the database is unavailable. SQLSTATE `42501`
+  remains a `403`; a null authorization result remains a `403`.
+- `scripts/run-recovery-relay-viewers.mjs` retries only `429` and `503` viewer
+  responses, up to three attempts, with bounded jitter. `403` is still
+  authoritative and is not retried.
+- Regression coverage: `tests/release/tracking-fanout-http.test.mjs` and
+  `tests/release/recovery-relay-viewers.test.mjs`.
+
+The next hosted run must show either 500 `200` viewer streams or a sanitized
+503/retry record that explains the remaining failure. A reduced or mocked run
+is partial evidence only.

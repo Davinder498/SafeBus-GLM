@@ -53,6 +53,8 @@ import {
   withRecoveryRelayFallbackApi,
   relaySnapshotFromRow,
   relayViewerMismatches,
+  retryableViewerStatus,
+  viewerRetryDelayMs,
   delayPercentiles,
 } from './lib/recovery-relay-viewers.mjs';
 
@@ -312,23 +314,36 @@ async function stopRelay(current) {
   await current.listener.end().catch(() => {});
 }
 
+async function connectViewerResponse(entry, signal) {
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetch(
+      `http://127.0.0.1:${relay.port}/tracking/live?topics=${encodeURIComponent(entry.topic)}&since=0`,
+      {
+        headers: { Authorization: `Bearer ${entry.token}`, Accept: 'text/event-stream' },
+        signal,
+      },
+    );
+    const status = response.status;
+    (evidence.viewerHttpStatuses ??= {})[status] = (evidence.viewerHttpStatuses[status] ?? 0) + 1;
+    if (!response.ok || !response.body) {
+      if (retryableViewerStatus(status) && attempt < 3 && !stop.signal.aborted) {
+        await response.body?.cancel().catch(() => {});
+        (evidence.viewerRetries ??= []).push({ status, attempt });
+        await delay(viewerRetryDelayMs(attempt), undefined, { signal: stop.signal });
+        continue;
+      }
+      const error = Error('RELAY_VIEWER_HTTP');
+      error.status = status;
+      throw error;
+    }
+    return response;
+  }
+}
+
 async function connectViewer(entry) {
   const controller = new AbortController();
   controllers.push(controller);
-  const response = await fetch(
-    `http://127.0.0.1:${relay.port}/tracking/live?topics=${encodeURIComponent(entry.topic)}&since=0`,
-    {
-      headers: { Authorization: `Bearer ${entry.token}`, Accept: 'text/event-stream' },
-      signal: controller.signal,
-    },
-  );
-  const status = response.status;
-  (evidence.viewerHttpStatuses ??= {})[status] = (evidence.viewerHttpStatuses[status] ?? 0) + 1;
-  if (!response.ok || !response.body) {
-    const error = Error('RELAY_VIEWER_HTTP');
-    error.status = status;
-    throw error;
-  }
+  const response = await connectViewerResponse(entry, controller.signal);
   entry.connected = true;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
