@@ -26,18 +26,25 @@ function validFix(f) {
     ['wifi','cellular','offline','unknown'].includes(f.p_connectivity);
 }
 
+const AUTH_ISSUER=/^https:\/\/[a-z0-9]+\.supabase\.co\/auth\/v1$/;
+
 /** Use the existing official Supabase client, configured for the trusted project.
- * getClaims verifies signature (or server-verifies legacy symmetric tokens).
- * Do not substitute a decoder or trust identity in request JSON.
+ * getClaims verifies the signature locally when public keys are supplied, or
+ * server-verifies legacy symmetric tokens. Do not substitute a decoder or trust
+ * identity in request JSON.
  */
-export function createSupabaseClaimsVerifier({auth,issuer,clock=Date.now}={}) {
-  if(typeof auth?.getClaims!=='function'||typeof issuer!=='string'||!/^https:\/\/[a-z0-9]+\.supabase\.co\/auth\/v1$/.test(issuer))
+export function createSupabaseClaimsVerifier({auth,issuer,clock=Date.now,keys}={}) {
+  if(typeof auth?.getClaims!=='function'||typeof issuer!=='string'||!AUTH_ISSUER.test(issuer)||
+     (keys!==undefined&&(!Array.isArray(keys)||keys.some(key=>!key||typeof key.kid!=='string'))))
     throw Error('AUTH_CONFIGURATION');
+  const options=keys?.length?{keys}:undefined;
   return async bearer=>{
-    const {data,error}=await auth.getClaims(bearer);
+    const {data,error}=await auth.getClaims(bearer,options);
     if(error){
       if([400,401,403].includes(error.status)||error.name==='AuthInvalidJwtError')return null;
-      throw Error('AUTH_UNAVAILABLE');
+      const unavailable=Error('AUTH_UNAVAILABLE');
+      if(Number.isInteger(error.status))unavailable.authStatus=error.status;
+      throw unavailable;
     }
     const c=data?.claims;
     if(!c||c.iss!==issuer||c.role!=='authenticated'||

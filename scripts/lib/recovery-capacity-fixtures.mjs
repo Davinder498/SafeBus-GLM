@@ -156,6 +156,7 @@ export async function seedCapacityNativeDevice(db, bus, account) {
   );
   if (bound.rowCount !== 1) throw Error('CAPACITY_ANDROID_DEVICE_BINDING');
   return {
+    deviceId: id,
     tripId: bus.trip,
     accessToken: account.token,
     trackingToken: bus.token,

@@ -84,6 +84,26 @@ const sql=await fs.readFile('services/tracking-ingestion/direct-batch.sql','utf8
 const issuer='https://synthetic.supabase.co/auth/v1';
 const claims=(sub=id(3),session_id=id(70))=>({iss:issuer,aud:'authenticated',role:'authenticated',sub,session_id,aal:'aal1',exp:Math.floor(Date.now()/1000)+600});
 const payload=(run,device,seq,at)=>({p_tracking_token:run.trackingToken,p_device_credential:device.deviceCredential,p_event_id:id(100+seq),p_sequence:seq,p_recorded_at:new Date(at).toISOString(),p_latitude:53.5,p_longitude:-113.5,p_accuracy_m:5,p_heading_deg:null,p_speed_mps:null,p_battery_percent:80,p_connectivity:'offline'});
+test('the shared verifier forwards explicit JWKS and sanitizes auth failures',async()=>{
+  const issuer='https://example.supabase.co/auth/v1';
+  const keys=[{kid:'key-1',kty:'EC',alg:'ES256'}];
+  const calls=[];
+  const claims={iss:issuer,aud:'authenticated',role:'authenticated',
+    sub:'00000000-0000-0000-0000-000000000001',
+    session_id:'00000000-0000-0000-0000-000000000002',aal:'aal1',exp:9999999999};
+  const auth={getClaims:async(token,options)=>{calls.push([token,options]);return {data:{claims},error:null};}};
+  const verify=createSupabaseClaimsVerifier({auth,issuer,keys});
+  assert.deepEqual(await verify('token'),{sub:claims.sub,session_id:claims.session_id,
+    role:claims.role,aal:claims.aal,exp:claims.exp});
+  assert.deepEqual(calls,[['token',{keys}]]);
+  assert.throws(()=>createSupabaseClaimsVerifier({auth,issuer,keys:[{kid:1}]}),/AUTH_CONFIGURATION/);
+  const unavailable=createSupabaseClaimsVerifier({auth:{getClaims:async()=>({
+    data:null,error:{status:429,name:'AuthRetryableFetchError',message:'sensitive provider text'},
+  })},issuer});
+  await assert.rejects(unavailable('token'),error=>error.message==='AUTH_UNAVAILABLE'&&
+    error.authStatus===429&&!error.message.includes('sensitive'));
+});
+
 test('HTTP to embedded PostgreSQL: commit, duplicate, denial, MFA and session revocation',async t=>{
   const db=await installed();t.after(()=>db.close());
   const {run,device}=await setup(db);

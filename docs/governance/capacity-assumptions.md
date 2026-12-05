@@ -36,12 +36,12 @@ devices, retries and actual channel/provider limits need hosted measurement.
 
 |  Buses | Eligible guardians | GPS updates/s | RPCs/s at 10% map + 10% summary | Channel deliveries/s in proposed wave |
 | -----: | -----------------: | ------------: | ------------------------------: | ------------------------------------: |
-|    500 |             25,000 |        166.67 |                        1,166.67 |                                166.67 |
-|  5,000 |            250,000 |      1,666.67 |                       11,666.67 |                              1,666.67 |
-| 10,000 |            500,000 |      3,333.33 |                       23,333.33 |                              3,333.33 |
+|    500 |             25,000 |        100.00 |                          666.67 |                                166.67 |
+|  5,000 |            250,000 |      1,000.00 |                        6,666.67 |                              1,666.67 |
+| 10,000 |            500,000 |      2,000.00 |                       13,333.33 |                              3,333.33 |
 
 At zero viewers all three RPC estimates become zero while GPS/notification
-estimates remain unchanged. At 10,000 buses, all-map traffic is 200,000 RPCs/s;
+estimates remain unchanged. At 10,000 buses, all-map traffic is 100,000 RPCs/s;
 all-summary is 33,333.33 RPCs/s. These are arithmetic, not measured throughput.
 See the [bounded execution proposal](../qa/capacity-qualification-2026-11-17.md).
 
@@ -59,8 +59,8 @@ updates. The model reports home traffic separately; map/fallback traffic is an
 alternative page mix. See [implementation, release and limits](../qa/guardian-home-fleet-refresh-2026-11-10.md).
 Read-only production inspection on November 15 verified the async queue is active:
 its dispatcher runs every second with 10 trip visits and a 250-message budget.
-Those conservative defaults are not 10,000-bus qualification. GPS history is removed;
-updates replace the latest position. See the [tracking efficiency design and acceptance](../qa/tracking-refresh-efficiency-2026-11-15.md).
+Those conservative defaults are not 10,000-bus qualification. The model keeps only
+the latest position; continuous GPS history is not part of the target. See the [tracking efficiency design and acceptance](../qa/tracking-refresh-efficiency-2026-11-15.md).
 PR #453 is merged and website release 43703897891 succeeded. It separates
 selected-map stop reads from ordinary position hints and releases tracking channels
 while hidden/offline. Existing Android installations need a separate update.
@@ -109,7 +109,7 @@ The machine-readable input is [capacity-workload.json](capacity-workload.json).
 
 | Input                        |                               Value | Evidence or qualification                                                                         |
 | ---------------------------- | ----------------------------------: | ------------------------------------------------------------------------------------------------- |
-| Active GPS interval          |                           3 seconds | Current Android `TrackingCadence.ACTIVE_TRIP_INTERVAL_MS`; web fallback minimum is also 3 seconds |
+| Active GPS interval          |                           5 seconds | Current Android `TrackingCadence.ACTIVE_TRIP_INTERVAL_MS`; web fallback minimum remains 3 seconds |
 | Guardian polling             |                          15 seconds | Fallback after verification; continuous successful live refreshes postpone this check             |
 | Guardian calls per refresh   |                                   2 | Proposed map/detail workload; actual page mix and additional calls must be measured               |
 | Admin refresh                |                2 calls / 15 seconds | Current admin fallback interval; call count remains a workload assumption                         |
@@ -118,31 +118,31 @@ The machine-readable input is [capacity-workload.json](capacity-workload.json).
 | Largest tenant share         |                                 20% | Proposed skew in bus traffic; never less than the average share in small scenarios                |
 | Peak login burst             |                       10,000/minute | Proposed one-minute burst, not sustained throughout the operating day                             |
 | Peak notification deliveries |                        6,667/second | Fifteen-minute student-event wave; two guardians and three enabled channels per event             |
-| Reconnect event              | 50% of buses offline for 15 minutes | Current 3-second collection remains the model while offline                                       |
+| Reconnect event              | 50% of buses offline for 15 minutes | Current 5-second collection remains the model while offline                                       |
 | Recovery window              |                           5 minutes | Proposed backlog-drain objective; per-device pacing does not establish this fleet recovery time   |
 | History sensitivity          |                             30 days | Existing draft retention schedule; not approved or proven to be executing                         |
 
-The older Phase 7 documentation's five-second/adaptive table did not match the
-current native collector. This milestone corrects the documentation and workload
-input; it does not change device cadence or implement pacing/downsampling.
+The native collector now matches the five-second capacity contract. This
+documentation and workload input were corrected with `TrackingCadence`; pacing
+and downsampling remain separate work.
 
 ## Derived peak demand
 
 | Demand                                                  | Calculation / result                                                                          |
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| New GPS events                                          | 10,000 / 3 = **3,333.33 events/second**                                                       |
-| GPS update volume per operating day                     | 10,000 × 8 × 3,600 / 3 = **96 million events**                                                |
-| Historical 30-day volume sensitivity (not stored)       | **2.88 billion update events**; production GPS history was removed; this is not retained rows |
+| New GPS events                                          | 10,000 / 5 = **2,000 events/second**                                                          |
+| GPS update volume per operating day                     | 10,000 × 8 × 3,600 / 5 = **57.6 million events**                                              |
+| Historical 30-day volume sensitivity (not stored)       | **1.728 billion update events**; the model does not retain GPS history |
 | Guardian polling calls                                  | 88,000 × 2 / 15 = **11,733.33 calls/second**                                                  |
 | Admin calls                                             | 2,000 × 2 / 15 = **266.67 calls/second**                                                      |
 | Login burst                                             | 10,000 / 60 = **166.67 requests/second**                                                      |
 | Notification deliveries                                 | **6,667/second** across inbox, push and email; provider demand is channel-specific            |
-| Baseline mixed request/delivery work                    | **22,167/second** during the combined stress window                                           |
-| Uncoalesced per-guardian GPS invalidations              | 88,000 / 3 = **29,333.33 delivered messages/second**                                          |
-| Guardian calls if every invalidation triggers two calls | Polling + refetch = **70,400/second** upper-bound model                                       |
-| Hottest tenant GPS share                                | **666.67 new events/second** at 20%                                                           |
-| Reconnect backlog                                       | 5,000 buses × 900 / 3 = **1.5 million events**                                                |
-| Extra evenly spread catch-up                            | 1.5 million / 300 = **5,000 events/second**, in addition to ongoing collection                |
+| Baseline mixed request/delivery work                    | **20,833.67/second** during the combined stress window                                        |
+| Uncoalesced per-guardian GPS invalidations              | 88,000 / 5 = **17,600 delivered messages/second**                                             |
+| Guardian calls if every invalidation triggers two calls | Polling + refetch = **46,933.33/second** upper-bound model                                    |
+| Hottest tenant GPS share                                | **400 new events/second** at 20%                                                              |
+| Reconnect backlog                                       | 5,000 buses × 900 / 5 = **900,000 events**                                                    |
+| Extra evenly spread catch-up                            | 900,000 / 300 = **3,000 events/second**, in addition to ongoing collection                    |
 
 The notification sensitivity case includes one million pickup/drop-off source
 events in a fifteen-minute overlap, two guardians per student, and inbox, push

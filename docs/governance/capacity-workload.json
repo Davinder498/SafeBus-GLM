@@ -8,7 +8,7 @@
     "peakConcurrentUsers": 100000
   },
   "assumptions": {
-    "gpsSeconds": 3,
+    "gpsSeconds": 5,
     "guardianPollSeconds": 15,
     "guardianRpcsPerRefresh": 2,
     "adminPollSeconds": 15,
@@ -71,7 +71,11 @@
     }
   },
   "viewerSensitivity": {
-    "buses": [500, 5000, 10000],
+    "buses": [
+      500,
+      5000,
+      10000
+    ],
     "eligibleGuardiansPerBus": 50,
     "mapPositionSeconds": 3,
     "mapDetailSeconds": 15,

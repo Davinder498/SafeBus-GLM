@@ -6,8 +6,8 @@ import org.junit.Test;
 
 public class TrackingCadenceTest {
     @Test
-    public void activeTripUsesThreeSecondCadence() {
-        assertEquals(3_000L, TrackingCadence.intervalMs());
-        assertEquals(3_000L, TrackingCadence.ACTIVE_TRIP_INTERVAL_MS);
+    public void activeTripUsesFiveSecondCadence() {
+        assertEquals(5_000L, TrackingCadence.intervalMs());
+        assertEquals(5_000L, TrackingCadence.ACTIVE_TRIP_INTERVAL_MS);
     }
 }

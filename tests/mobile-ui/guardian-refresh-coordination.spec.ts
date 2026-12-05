@@ -117,7 +117,7 @@ test('shared GPS refreshes locations every three seconds while bounding stop-det
   expect(Number.isFinite(previousOffset)).toBe(true);
   for (let step = 1; step <= 5; step++) {
     await page.clock.runFor(2_850);
-    const recordedAt = `2026-01-01T15:00:${String(step * 3).padStart(2, '0')}.000Z`;
+    const recordedAt = new Date(Date.now() + step * 3_000).toISOString();
     fixture.setRows([
       guardianVisibilityRow({
         latitude: 51.05 + step * 0.0004,
@@ -163,7 +163,7 @@ test('the open map catches up after reconnect without a new GPS hint or a page r
   await expect(marker).toHaveCount(0);
   const callsWhileOffline = fixture.getCallCount();
 
-  const latest = '2026-01-01T15:00:09.000Z';
+  const latest = new Date(Date.now() + 9_000).toISOString();
   fixture.setRows([guardianVisibilityRow({ latitude: 51.052, location_recorded_at: latest })]);
   await page.clock.runFor(9_000);
   expect(fixture.getCallCount()).toBe(callsWhileOffline);

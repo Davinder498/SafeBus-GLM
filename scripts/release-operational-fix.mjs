@@ -40,6 +40,7 @@ const manifests = {
   tracking_invalidations: 'config/pending/async-tracking-invalidations.json',
   tracking_history: 'config/pending/tracking-history-cleanup.json',
   tracking_history_worker_timeout: 'config/pending/tracking-history-worker-timeout.json',
+  cron_history_storage: 'config/pending/cron-history-bounded-cleanup.json',
   tracking_batch: 'config/pending/tracking-batch.json',
   shared_bus_feed: 'config/pending/shared-bus-feed.json',
   independent_shared_tracking: 'config/pending/independent-shared-tracking.json',
@@ -291,6 +292,8 @@ try {
       await client.query(await fs.readFile('tests/rls/shared-route-geometry-readonly.sql', 'utf8'));
     if (milestone === 'shared_live_progress')
       await client.query(await fs.readFile('tests/rls/shared-live-progress-readonly.sql', 'utf8'));
+    if (milestone === 'cron_history_storage')
+      await client.query(await fs.readFile('tests/rls/cron-history-readonly.sql', 'utf8'));
     const retention =
       milestone === 'retention'
         ? await verifyRetentionDryRuns(client, config.functions[0].after.md5)

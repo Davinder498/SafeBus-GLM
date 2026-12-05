@@ -1,0 +1,81 @@
+{
+  "date": "2026-11-30",
+  "commit": "58354b3",
+  "mode": "local-in-process-core",
+  "caveat": "Synthetic state only. No TLS sockets, database egress, real guardian sessions or 60-minute soak.",
+  "runs": [
+    {
+      "buses": 10000,
+      "viewersTotal": 10000,
+      "viewersPerBus": 1,
+      "seconds": 30,
+      "plannedGpsEvents": 60131,
+      "sharedStateLoads": 60000,
+      "deliveries": 60000,
+      "deliveriesPerSecond": 1996,
+      "deliveryLatencyMs": { "p50": 4295, "p95": 4750, "p99": 4786, "max": 4791 },
+      "rssMb": 106,
+      "heapUsedMb": 24,
+      "dropped": 0,
+      "fallbacks": 0
+    },
+    {
+      "buses": 10000,
+      "viewersTotal": 500000,
+      "viewersPerBus": 50,
+      "seconds": 11,
+      "plannedGpsEvents": 21778,
+      "sharedStateLoads": 20000,
+      "deliveries": 1000000,
+      "deliveriesPerSecond": 91834,
+      "deliveryLatencyMs": { "p50": 4391, "p95": 4845, "p99": 4882, "max": 4901 },
+      "rssMb": 385,
+      "heapUsedMb": 240,
+      "dropped": 0,
+      "fallbacks": 0
+    },
+    {
+      "buses": 500,
+      "viewersTotal": 10000,
+      "viewersPerBus": 20,
+      "seconds": 20,
+      "plannedGpsEvents": 2003,
+      "sharedStateLoads": 2000,
+      "deliveries": 40000,
+      "deliveriesPerSecond": 1997,
+      "deliveryLatencyMs": { "p50": 3760, "p95": 4215, "p99": 4270, "max": 4275 },
+      "rssMb": 72,
+      "heapUsedMb": 10,
+      "dropped": 0,
+      "fallbacks": 0
+    },
+    {
+      "buses": 5000,
+      "viewersTotal": 10000,
+      "viewersPerBus": 2,
+      "seconds": 20,
+      "plannedGpsEvents": 20042,
+      "sharedStateLoads": 20000,
+      "deliveries": 40000,
+      "deliveriesPerSecond": 1996,
+      "deliveryLatencyMs": { "p50": 3711, "p95": 4163, "p99": 4198, "max": 4202 },
+      "rssMb": 89,
+      "heapUsedMb": 19,
+      "dropped": 0,
+      "fallbacks": 0
+    }
+  ],
+  "storageRehearsal": {
+    "rows": 200000,
+    "oldBatchP95Ms": 72,
+    "newBatchP95Ms": 51,
+    "bytesBefore": 19513344,
+    "bytesAfterDelete": 19513344,
+    "bytesAfterVacuumFull": 24576
+  },
+  "verification": {
+    "fullSuite": "885 pass, 0 fail",
+    "trackingFanout": "24 pass, 0 fail",
+    "cronHistoryCleanup": "3 pass, 0 fail"
+  }
+}

@@ -1012,7 +1012,7 @@ async function measure(count, durationMs, maps) {
   if (result.some((r) => !r.passed)) throw Error("CAPACITY_LOAD_THRESHOLD");
   const locations = (
     await db.query(
-      "select driver_trip_id,latitude from public.driver_trip_current_locations where driver_trip_id=any($1::uuid[])",
+      "select driver_trip_id,latitude,longitude from public.driver_trip_current_locations where driver_trip_id=any($1::uuid[])",
       [fleet.slice(0, count).map((b) => b.trip)],
     )
   ).rows;
@@ -1021,7 +1021,7 @@ async function measure(count, durationMs, maps) {
     locations.some(
       (row) =>
         fleet.find((b) => b.trip === row.driver_trip_id)?.lastLatitude !==
-        row.latitude,
+          row.latitude || row.longitude !== -113.81,
     )
   )
     throw Error("CAPACITY_ACK_RECONCILIATION");
