@@ -1,7 +1,9 @@
 name: Test Recovery capacity candidate
-run-name: Recovery candidate ${{ inputs.candidate_sha || github.event.workflow_run.head_sha }}
+run-name: Recovery candidate ${{ inputs.candidate_sha || github.event.workflow_run.head_sha || github.event.client_payload.candidate_sha }}
 
 on:
+  repository_dispatch:
+    types: [recovery-relay-candidate]
   workflow_dispatch:
     inputs:
       candidate_branch:
@@ -32,15 +34,16 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.repository == 'Davinder498/SafeBus-GLM' &&
       (github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'repository_dispatch' ||
         (github.event.workflow_run.conclusion == 'success' &&
          github.event.workflow_run.event == 'push' &&
          github.event.workflow_run.head_repository.id == github.event.repository.id))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      CANDIDATE_BRANCH: ${{ inputs.candidate_branch || github.event.workflow_run.head_branch }}
-      CANDIDATE_SHA: ${{ inputs.candidate_sha || github.event.workflow_run.head_sha }}
-      CAPACITY_PROFILE: ${{ inputs.profile }}
+      CANDIDATE_BRANCH: ${{ inputs.candidate_branch || github.event.workflow_run.head_branch || github.event.client_payload.candidate_branch }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha || github.event.workflow_run.head_sha || github.event.client_payload.candidate_sha }}
+      CAPACITY_PROFILE: ${{ inputs.profile || github.event.client_payload.profile }}
       AUTOMATION_ACTOR_ID: ${{ vars.SAFEBUS_RECOVERY_AUTOMATION_ACTOR_ID }}
     outputs:
       sha: ${{ steps.verify.outputs.sha }}
