@@ -8,6 +8,10 @@ import {
   bindRelayAccountToken,
   relaySessionClaims,
   createRelayClaimsVerifier,
+  relayPreflightIndices,
+  signInRelayAccounts,
+  loadSupabaseJwks,
+  createCachedClaimsVerifier,
   withRecoveryRelayFallbackApi,
   relaySnapshotFromRow,
   relayViewerMismatches,
@@ -46,6 +50,81 @@ test('the bounded relay profile is exactly ten buses and 500 viewers', () => {
   assert.equal(RELAY_VIEWERS_PLAN.viewers, 500);
   assert.throws(() => relayViewerPlan(11, 50), /RELAY_VIEWER_BUSES_INVALID/);
   assert.throws(() => relayViewerPlan(10, 51), /RELAY_VIEWER_COUNT_INVALID/);
+});
+
+test('the preflight signs a driver, linked guardian and outsider before the remaining accounts', async () => {
+  const plan = relayViewerPlan();
+  const accounts = Array.from({ length: 511 }, (_, index) => ({ index }));
+  assert.deepEqual(relayPreflightIndices(plan, accounts.length), [0, 10, 510]);
+  const calls = [];
+  let remainingStarted = false;
+  await assert.rejects(
+    signInRelayAccounts({
+      accounts,
+      preflight: [0, 10, 510],
+      signIn: async (index) => calls.push(index),
+      beforeRemaining: async () => {
+        calls.push('probe');
+        throw Error('probe failed');
+      },
+      onRemainingStart: () => {
+        remainingStarted = true;
+      },
+    }),
+    /probe failed/,
+  );
+  assert.deepEqual(calls, [0, 10, 510, 'probe']);
+  assert.equal(remainingStarted, false);
+
+  calls.length = 0;
+  await signInRelayAccounts({
+    accounts,
+    preflight: [0, 10, 510],
+    signIn: async (index) => calls.push(index),
+    beforeRemaining: async () => calls.push('probe'),
+    onRemainingStart: () => {
+      remainingStarted = true;
+      calls.push('remaining');
+    },
+  });
+  assert.deepEqual(calls.slice(0, 5), [0, 10, 510, 'probe', 'remaining']);
+  assert.equal(remainingStarted, true);
+  assert.deepEqual(
+    calls.slice(5),
+    accounts.map(({ index }) => index).filter((index) => ![0, 10, 510].includes(index)),
+  );
+});
+
+test('Recovery JWKS preload and claim caching are bounded', async () => {
+  const issuer = 'https://example.supabase.co/auth/v1';
+  const keys = [{ kid: 'key-1', kty: 'EC', alg: 'ES256' }];
+  const urls = [];
+  const loaded = await loadSupabaseJwks({
+    issuer,
+    fetchImpl: async (url) => {
+      urls.push(url);
+      return { ok: true, json: async () => ({ keys }) };
+    },
+  });
+  assert.deepEqual(loaded, keys);
+  assert.deepEqual(urls, [issuer + '/.well-known/jwks.json']);
+  const claims = {
+    sub: '00000000-0000-0000-0000-000000000001',
+    session_id: '00000000-0000-0000-0000-000000000002',
+    role: 'authenticated',
+    aal: 'aal1',
+    exp: 9999999999,
+  };
+  let calls = 0;
+  const verify = createCachedClaimsVerifier({
+    verify: async () => {
+      calls++;
+      return claims;
+    },
+  });
+  assert.deepEqual(await verify('token'), claims);
+  assert.deepEqual(await verify('token'), claims);
+  assert.equal(calls, 1);
 });
 
 test('the larger synthetic guardian scope is accepted only with its matching account count', () => {
@@ -227,6 +306,16 @@ test('the normal relay path uses the database trigger, not a harness notificatio
   assert.match(runner, /RELAY_VIEWER_PROBE_UNLINKED/);
   assert.match(runner, /relayDiagnostics/);
   assert.match(runner, /loadSupabaseJwks/);
+  assert.match(runner, /signInRelayAccounts/);
+  assert.match(runner, /relay-preflight-passed/);
+  assert.match(runner, /remainingStarted/);
+  assert.ok(runner.indexOf('await signInRelayAccounts') < runner.indexOf('await openViewers()'));
+  const fanoutIndex = await readFile(
+    new URL('../../apps/tracking-fanout/index.mjs', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(fanoutIndex, /loadSupabaseJwks|createCachedClaimsVerifier|trustedRelayClaims/);
+  assert.match(fanoutIndex, /createSupabaseClaimsVerifier\(\{\s*auth,\s*issuer:/);
   const migration = await readFile(
     new URL('../../supabase/migrations/pending/20261130120000_tracking_fanout.sql', import.meta.url),
     'utf8',

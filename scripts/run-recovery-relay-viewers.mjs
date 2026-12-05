@@ -25,12 +25,10 @@ import { quarantineCapacity, disconnectCapacityClients, capacityFetch } from './
 import { checkedCapacityAuth, createCapacityLogin, summarizeCapacitySessionWindow } from './lib/recovery-capacity-auth.mjs';
 import { calculateSchemaFingerprint } from './lib/schema-fingerprint.mjs';
 import {
-  createCachedClaimsVerifier,
   createDirectBatchWriter,
   createDirectGpsBatcher,
   createDirectGpsServer,
   createSupabaseClaimsVerifier,
-  loadSupabaseJwks,
 } from '../services/tracking-ingestion/direct-batch.mjs';
 import {
   installRecoveryGpsBatchFunction,
@@ -48,6 +46,10 @@ import {
   relaySessionClaims,
   createRelayClaimsVerifier,
   decodeRelayJwt,
+  relayPreflightIndices,
+  signInRelayAccounts,
+  loadSupabaseJwks,
+  createCachedClaimsVerifier,
   withRecoveryRelayFallbackApi,
   relaySnapshotFromRow,
   relayViewerMismatches,
@@ -693,9 +695,12 @@ try {
       evidence.authSetup.retryWaitMs += backoffMs;
     },
   });
-  for (let i = 0; i < accounts.length; i++) {
+  const preflight = relayPreflightIndices(plan, accounts.length);
+  const signInProgress = { preflight, signedIn: [], remainingStarted: false };
+  evidence.signInProgress = signInProgress;
+  const signInAccount = async (index) => {
     assertRunning();
-    const account = accounts[i];
+    const account = accounts[index];
     const session = await login(() =>
       account.client.auth.signInWithPassword({ email: account.email, password: account.password }),
     );
@@ -703,77 +708,99 @@ try {
       throw Error('RELAY_VIEWER_LOGIN_MISMATCH');
     account.token = session.session.access_token;
     account.expiresAt = session.session.expires_at * 1000;
-    bindRelayAccountToken(i, account.token, devices, guardians);
+    bindRelayAccountToken(index, account.token, devices, guardians);
     const claims = relaySessionClaims(session.session, RECOVERY_AUTH_URL + '/auth/v1');
     if (!claims) throw Error('RELAY_VIEWER_LOGIN_CLAIMS');
     trustedRelayClaims.set(account.token, claims);
-  }
-  const window = summarizeCapacitySessionWindow(accounts, 20 * 60 * 1000);
-  evidence.authSetup = { ...(evidence.authSetup ?? {}), sessionWindow: window };
-  if (!window.passed) throw Error('RELAY_VIEWER_AUTH_SESSION_WINDOW');
-  phase('synthetic-accounts-signed-in');
+    signInProgress.signedIn.push(index);
+  };
 
-  stage = 'relay-auth';
-  const issuer = RECOVERY_AUTH_URL + '/auth/v1';
-  const keys = await loadSupabaseJwks({ issuer }).catch(() => []);
+  await signInRelayAccounts({
+    accounts,
+    preflight,
+    signIn: signInAccount,
+    onRemainingStart: () => {
+      signInProgress.remainingStarted = true;
+    },
+    beforeRemaining: async () => {
+      stage = 'relay-auth';
+      const issuer = RECOVERY_AUTH_URL + '/auth/v1';
+      const keys = await loadSupabaseJwks({ issuer }).catch(() => []);
+      evidence.authSetup = { ...(evidence.authSetup ?? {}), jwksKeys: keys.length };
+      relayVerify = createCachedClaimsVerifier({
+        verify: createRelayClaimsVerifier({
+          remote: createSupabaseClaimsVerifier({ auth: admin.auth, issuer, keys }),
+          trusted: trustedRelayClaims,
+        }),
+      });
+
+      stage = 'receiver';
+      receiverPool = new pg.Pool({
+        ...poolConfig(),
+        max: 4,
+        application_name: 'safebus-recovery-gps-receiver',
+      });
+      receiverPool.on('error', () => {});
+      gpsBatcher = createDirectGpsBatcher({
+        verify: relayVerify,
+        write: createDirectBatchWriter({ pool: receiverPool }),
+        batchSize: 50,
+        maxWaitMs: 50,
+        maxInFlight: 4,
+        maxPending: 500,
+      });
+      receiver = createDirectGpsServer({ batcher: gpsBatcher });
+      await new Promise((resolve, reject) => {
+        receiver.once('error', reject);
+        receiver.listen(0, '127.0.0.1', resolve);
+      });
+      phase('gps-receiver-listening');
+
+      stage = 'initial-gps';
+      await sendFix(0, 1);
+      stage = 'relay';
+      relay = await startRelay();
+      stage = 'relay-probe';
+      const linkedProbe = await probeViewer(guardians[0]);
+      const unlinkedProbe = await probeViewer({ topic: guardians[0].topic, token: outsider.token });
+      const linkedSnapshot = Number.isSafeInteger(linkedProbe.event?.data?.sequence) &&
+        linkedProbe.event.data.sequence >= 1;
+      evidence.relayProbe = {
+        linkedStatus: linkedProbe.status,
+        linkedSnapshot,
+        unlinkedStatus: unlinkedProbe.status,
+        diagnostics: relay.server.diagnostics(),
+      };
+      if (linkedProbe.status !== 200 || !linkedSnapshot) {
+        const error = Error('RELAY_VIEWER_PROBE_LINKED');
+        error.status = linkedProbe.status;
+        throw error;
+      }
+      if (unlinkedProbe.status !== 403) {
+        const error = Error('RELAY_VIEWER_PROBE_UNLINKED');
+        error.status = unlinkedProbe.status;
+        throw error;
+      }
+      phase('relay-preflight-passed');
+    },
+  });
+
+  stage = 'sign-in';
+  const window = summarizeCapacitySessionWindow(accounts, 20 * 60 * 1000);
   evidence.authSetup = {
     ...(evidence.authSetup ?? {}),
-    jwksKeys: keys.length,
+    sessionWindow: window,
     legacySymmetricSessions: [...trustedRelayClaims.keys()].some(
       (token) => decodeRelayJwt(token)?.header?.alg?.startsWith('HS'),
     ),
   };
-  relayVerify = createCachedClaimsVerifier({
-    verify: createRelayClaimsVerifier({
-      remote: createSupabaseClaimsVerifier({ auth: admin.auth, issuer, keys }),
-      trusted: trustedRelayClaims,
-    }),
-  });
-
-  stage = 'receiver';
-  receiverPool = new pg.Pool({ ...poolConfig(), max: 4, application_name: 'safebus-recovery-gps-receiver' });
-  receiverPool.on('error', () => {});
-  gpsBatcher = createDirectGpsBatcher({
-    verify: relayVerify,
-    write: createDirectBatchWriter({ pool: receiverPool }),
-    batchSize: 50,
-    maxWaitMs: 50,
-    maxInFlight: 4,
-    maxPending: 500,
-  });
-  receiver = createDirectGpsServer({ batcher: gpsBatcher });
-  await new Promise((resolve, reject) => {
-    receiver.once('error', reject);
-    receiver.listen(0, '127.0.0.1', resolve);
-  });
-  phase('gps-receiver-listening');
+  if (!window.passed) throw Error('RELAY_VIEWER_AUTH_SESSION_WINDOW');
+  phase('synthetic-accounts-signed-in');
 
   stage = 'initial-gps';
-  await Promise.all(Array.from({ length: plan.buses }, (_, index) => sendFix(index, 1)));
-  await delay(100);
-  stage = 'relay';
-  relay = await startRelay();
-  stage = 'relay-probe';
-  const linkedProbe = await probeViewer(guardians[0]);
-  const unlinkedProbe = await probeViewer({ topic: guardians[0].topic, token: outsider.token });
-  const linkedSnapshot = Number.isSafeInteger(linkedProbe.event?.data?.sequence) &&
-    linkedProbe.event.data.sequence >= 1;
-  evidence.relayProbe = {
-    linkedStatus: linkedProbe.status,
-    linkedSnapshot,
-    unlinkedStatus: unlinkedProbe.status,
-    diagnostics: relay.server.diagnostics(),
-  };
-  if (linkedProbe.status !== 200 || !linkedSnapshot) {
-    const error = Error('RELAY_VIEWER_PROBE_LINKED');
-    error.status = linkedProbe.status;
-    throw error;
-  }
-  if (unlinkedProbe.status !== 403) {
-    const error = Error('RELAY_VIEWER_PROBE_UNLINKED');
-    error.status = unlinkedProbe.status;
-    throw error;
-  }
+  await Promise.all(
+    Array.from({ length: plan.buses - 1 }, (_, index) => sendFix(index + 1, 1)),
+  );
   stage = 'relay';
   await openViewers();
   await waitFor(

@@ -684,24 +684,28 @@ attempt threw `RELAY_VIEWER_HTTP`; the old error discarded the response status.
 Cleanup restored both temporary database changes. The artifact does not prove
 whether the status was 401, 403, 429, 503 or another value.
 
-First failing operation in the SSE handler: token verification. The handler
-awaits `verify(bearer)` before authorization. For legacy symmetric Supabase
-access tokens, `getClaims` falls back to `GET /auth/v1/user`; Supabase limits
-that endpoint to 30 requests per five minutes per IP by default. A 500-viewer
-cohort therefore cannot verify each connection that way. The failure is not
-evidence of a guardian-link authorization denial or a connection-limit breach.
+Locally reproduced hypothesis: token verification is the first operation in the
+SSE handler, before authorization. For legacy symmetric Supabase access tokens,
+`getClaims` falls back to `GET /auth/v1/user`; Supabase documents 30 requests per
+five minutes per IP by default. A 500-viewer cohort cannot verify each connection
+that way. The hosted artifact omitted the HTTP response status, so this run does
+not confirm 429 or any other status. It is not evidence of a guardian-link
+authorization denial or a connection-limit breach.
 
 Fix in this branch:
 
-- Load the project JWKS once and pass those keys into `getClaims`, so ES256
-  signatures verify locally instead of each connection fetching keys.
-- Cache verified claims per bearer until expiry, bounded by TTL and size.
-- For legacy HS256 sessions, use the exact Auth-issued session token and its
-  claims captured during `signInWithPassword`; the database still performs the
-  real session, role, tenant, guardian-link and bus/trip authorization.
-- Probe one linked guardian and one unlinked account through the actual SSE
-  handler before opening the 500-viewer cohort. The linked probe must return a
-  snapshot; the unlinked probe must return 403.
+- Keep the Recovery-only JWKS preload, verified-claim cache and HS256
+  Auth-issued-session handling in `scripts/lib/recovery-relay-viewers.mjs`.
+- Restore `apps/tracking-fanout/index.mjs` to the pre-task `aa8a708` deployable
+  behavior. Production keeps the existing TTL-managed Auth client and its
+  signature, tenant, session and link checks.
+- Sign in one driver, one correctly linked guardian and the unlinked account
+  first, using the same pacing guard. Exercise the driver's initial GPS and the
+  real SSE handler. Require linked 200 with a snapshot and unlinked 403 before
+  starting any of the remaining sign-ins.
+- Only after that preflight passes, sign in the rest of the cohort and open all
+  500 viewer sockets. A failed preflight leaves `signInProgress.remainingStarted`
+  false and cannot create the 500-viewer auth burst.
 - Count sanitized HTTP statuses, verification outcomes, authorization SQLSTATEs
   and connection-limit events. No tokens, identifiers, payloads or provider
   messages are recorded.
@@ -712,18 +716,20 @@ Local reproduction and regression:
 
 ```bash
 node --test tests/release/tracking-fanout-http.test.mjs
-# old server with a 429 verification error: 31/31 requests returned 503
-# fixed trusted HS256 verifier: 31/31 requests returned 200
+# old server with a simulated 429 verification error: 31/31 returned 503
+# fixed trusted HS256 verifier: 31/31 returned 200
 # verification and authorization diagnostics: pass
 
 node --test tests/release/recovery-relay-viewers.test.mjs
+# failed probe: calls [driver, linked guardian, outsider, probe]; remaining
+# sign-ins never start; success starts them only after the probe
 node --test tests/release/direct-gps-batch.test.mjs
 ```
 
-The next hosted run must confirm the probe statuses, `jwksKeys`,
-`legacySymmetricSessions`, `relayDiagnostics` and the existing delivery and
-final-position gates. Local evidence does not prove hosted token mode or hosted
-500-socket behavior.
+The next hosted run must confirm the probe statuses, `signInProgress`,
+`jwksKeys`, `legacySymmetricSessions`, `relayDiagnostics` and the existing
+delivery and final-position gates. Local evidence does not prove hosted token
+mode, a hosted 429, or hosted 500-socket behavior.
 
 Dispatch attempt on 2026-12-04 for candidate
 `e3a2812ee785a1c39a2adce66510968b4bd624ee` returned HTTP 403:

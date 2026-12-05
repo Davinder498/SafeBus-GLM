@@ -3,11 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createClient } from '@supabase/supabase-js';
 import pg from 'pg';
 import { createFanoutCore } from '../../services/tracking-fanout/core.mjs';
-import {
-  createCachedClaimsVerifier,
-  createSupabaseClaimsVerifier,
-  loadSupabaseJwks,
-} from '../../services/tracking-ingestion/direct-batch.mjs';
+import { createSupabaseClaimsVerifier } from '../../services/tracking-ingestion/direct-batch.mjs';
 import { fanoutConfig } from './config.mjs';
 import { fanoutDatabaseRoleAllowed } from './database-role.mjs';
 import { createFanoutDb } from './db.mjs';
@@ -45,10 +41,9 @@ async function start() {
       console.error('Fan-out database role failed the startup privilege check');
       throw new Error('Unexpected database role');
     }
-    const issuer = `${config.url}/auth/v1`;
-    const keys = await loadSupabaseJwks({ issuer }).catch(() => []);
-    const verify = createCachedClaimsVerifier({
-      verify: createSupabaseClaimsVerifier({ auth, issuer, keys }),
+    const verify = createSupabaseClaimsVerifier({
+      auth,
+      issuer: `${config.url}/auth/v1`,
     });
     const db = createFanoutDb({
       pool,

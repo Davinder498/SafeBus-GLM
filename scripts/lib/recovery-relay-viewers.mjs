@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { capacityQuarantine } from './recovery-capacity-cleanup.mjs';
 import { quarantineCapacity } from './recovery-capacity-lifecycle.mjs';
 
@@ -23,6 +24,102 @@ export function relayViewerPlan(buses = 10, viewersPerBus = 50) {
 
 export function relayViewerPlacement(index, buses) {
   return { busIndex: index % buses, riderIndex: Math.floor(index / buses) };
+}
+
+export function relayPreflightIndices(plan, accountCount) {
+  if (
+    !plan ||
+    !Number.isSafeInteger(plan.buses) ||
+    plan.buses < 1 ||
+    !Number.isSafeInteger(accountCount) ||
+    accountCount < plan.buses + 2
+  )
+    throw new Error('RELAY_VIEWER_PREFLIGHT_SCOPE');
+  return [0, plan.buses, accountCount - 1];
+}
+
+/** Sign in the smallest real cohort, run its database/GPS/SSE preflight, and
+ * only then start the remaining sign-ins. A failed preflight cannot create a
+ * 500-viewer auth burst. */
+export async function signInRelayAccounts({
+  accounts,
+  preflight,
+  signIn,
+  beforeRemaining,
+  onRemainingStart,
+}) {
+  if (
+    !Array.isArray(accounts) ||
+    !Array.isArray(preflight) ||
+    preflight.length === 0 ||
+    typeof signIn !== 'function' ||
+    typeof beforeRemaining !== 'function' ||
+    (onRemainingStart !== undefined && typeof onRemainingStart !== 'function')
+  )
+    throw new Error('RELAY_VIEWER_SIGN_IN_ORDER');
+  const ordered = [...new Set(preflight)];
+  for (const index of ordered) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= accounts.length)
+      throw new Error('RELAY_VIEWER_SIGN_IN_ORDER');
+    await signIn(index);
+  }
+  await beforeRemaining();
+  onRemainingStart?.();
+  for (let index = 0; index < accounts.length; index++)
+    if (!ordered.includes(index)) await signIn(index);
+}
+
+const SUPABASE_AUTH_ISSUER = /^https:\/\/[a-z0-9]+\.supabase\.co\/auth\/v1$/;
+
+/** Recovery-only short-lived fixture helper. The deployable relay keeps the
+ * existing TTL-managed Auth client behavior. */
+export async function loadSupabaseJwks({ issuer, fetchImpl = fetch, timeoutMs = 5000 } = {}) {
+  if (
+    typeof issuer !== 'string' ||
+    !SUPABASE_AUTH_ISSUER.test(issuer) ||
+    typeof fetchImpl !== 'function'
+  )
+    throw new Error('AUTH_CONFIGURATION');
+  const response = await fetchImpl(`${issuer}/.well-known/jwks.json`, {
+    headers: { accept: 'application/json' },
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) throw new Error('AUTH_JWKS_UNAVAILABLE');
+  const body = await response.json();
+  if (!Array.isArray(body?.keys)) throw new Error('AUTH_JWKS_INVALID');
+  return body.keys;
+}
+
+/** Recovery-only bounded cache for short-lived synthetic sessions. */
+export function createCachedClaimsVerifier({
+  verify,
+  maxEntries = 20000,
+  ttlMs = 300000,
+  clock = Date.now,
+} = {}) {
+  if (
+    typeof verify !== 'function' ||
+    !Number.isInteger(maxEntries) ||
+    maxEntries < 1 ||
+    !Number.isInteger(ttlMs) ||
+    ttlMs < 1
+  )
+    throw new Error('AUTH_CONFIGURATION');
+  const cache = new Map();
+  return async (bearer) => {
+    if (typeof bearer !== 'string' || !bearer) return null;
+    const key = createHash('sha256').update(bearer).digest('hex');
+    const hit = cache.get(key);
+    if (hit && hit.expiresAt > clock()) return hit.claims;
+    if (hit) cache.delete(key);
+    const claims = await verify(bearer);
+    if (claims && Number.isSafeInteger(claims.exp) && claims.exp > clock() / 1000) {
+      cache.set(key, { claims, expiresAt: Math.min(claims.exp * 1000, clock() + ttlMs) });
+      while (cache.size > maxEntries) cache.delete(cache.keys().next().value);
+    }
+    return claims;
+  };
 }
 
 export function bindRelayAccountToken(index, token, devices, guardians) {
