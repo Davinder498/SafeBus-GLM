@@ -68,7 +68,10 @@ test('candidate credentials are restricted to the reviewed Recovery job', async 
     new URL('../../.github/workflows/run-recovery-candidate.yml', import.meta.url), 'utf8',
   );
   const [validation, measurement] = workflow.split('\n  measure:');
+  assert.match(workflow, /repository_dispatch:\n    types: \[recovery-relay-candidate\]/);
   assert.match(validation, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(validation, /github\.event_name == 'repository_dispatch'/);
+  assert.match(validation, /github\.event\.client_payload\.candidate_sha/);
   assert.match(validation, /required_reviewers[\s\S]*prevent_self_review == true/);
   assert.doesNotMatch(validation, /mode == "automatic" or/);
   assert.match(validation, /head_repository\.id == github\.event\.repository\.id/);

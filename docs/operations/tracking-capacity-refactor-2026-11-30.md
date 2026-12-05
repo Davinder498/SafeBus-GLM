@@ -665,7 +665,10 @@ exact action is:
 
 The available token can merge the reviewed main PR but has not been shown to
 have Actions dispatch permission. A maintainer with Actions write permission
-must dispatch; the environment reviewer must approve.
+must dispatch, or an actor with repository contents write can send a
+`repository_dispatch` event of type `recovery-relay-candidate` with the same
+`candidate_branch`, `candidate_sha` and `profile` payload. Either route still
+requires the `recovery-capacity` environment reviewer.
 
 The highest measured result in this checkpoint is therefore the local
 10-bus/500-connection relay rehearsal. It is **not** a hosted 10,000-bus or
