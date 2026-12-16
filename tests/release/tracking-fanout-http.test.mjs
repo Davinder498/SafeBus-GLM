@@ -7,22 +7,31 @@ import { createRelayClaimsVerifier } from '../../scripts/lib/recovery-relay-view
 const TOPIC = `safebus:bus:${'c'.repeat(64)}`;
 const claims = { sub: 'guardian-a', role: 'authenticated', exp: 9999999999 };
 
-function build({ authorized = true, verify, authorize, maxConnections = 10 } = {}) {
+function build({
+  authorized = true,
+  verify,
+  authorize,
+  maxConnections = 10,
+  health,
+  load,
+  setupTimeoutMs,
+} = {}) {
   const state = { version: 10, busNumber: '42', locationState: 'fresh' };
   const core = createFanoutCore({
     coalesceMs: 1000,
     now: () => Date.now(),
     authorize: async () => (authorized ? { busNumber: '42' } : null),
-    load: async (topic) => ({ ...state, topic }),
+    load: load ?? (async (topic) => ({ ...state, topic })),
     onDeliver: () => true,
   });
   const server = createFanoutServer({
     core,
-    authorize:
-      authorize ?? (async () => (authorized ? { busNumber: '42' } : null)),
+    authorize: authorize ?? (async () => (authorized ? { busNumber: '42' } : null)),
     verify: verify ?? (async (token) => (token === 'good' ? claims : null)),
     heartbeatMs: 60000,
     maxConnections,
+    ...(health ? { health } : {}),
+    ...(setupTimeoutMs ? { setupTimeoutMs } : {}),
   });
   return { core, server, state };
 }
@@ -72,6 +81,345 @@ async function readEvents(response, count, timeoutMs = 3000) {
   return events;
 }
 
+test('listener readiness gates setup and changed listener epochs reject in-flight requests', async (t) => {
+  const state = { listening: false, listenerEpoch: 0 };
+  let release;
+  let started;
+  const entered = new Promise((resolve) => {
+    started = resolve;
+  });
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { core, server } = build({
+    health: () => state,
+    verify: async () => {
+      started();
+      await gate;
+      return claims;
+    },
+  });
+  t.after(async () => {
+    release();
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const url = `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`;
+  const options = { headers: { Authorization: 'Bearer good' } };
+  assert.equal((await fetch(url, options)).status, 503);
+  state.listening = true;
+  state.listenerEpoch = 1;
+  const request = fetch(url, options);
+  await entered;
+  state.listenerEpoch = 3;
+  release();
+  assert.equal((await request).status, 503);
+});
+
+test('listener loss closes established streams and rejects further admissions', async (t) => {
+  const state = { listening: true, listenerEpoch: 1 };
+  const { core, server } = build({ health: () => state });
+  t.after(async () => {
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const url = `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`;
+  const options = { headers: { Authorization: 'Bearer good' } };
+  const response = await fetch(url, options);
+  assert.equal(response.status, 200);
+  state.listening = false;
+  state.listenerEpoch++;
+  server.listenerDisconnected();
+  const frames = await response.text();
+  assert.match(frames, /event: fallback/);
+  assert.equal((await fetch(url, options)).status, 503);
+  assert.equal(core.stats().subscribers, 0);
+});
+
+test('listener loss while initial snapshot is in flight removes late subscriber', async (t) => {
+  const state = { listening: true, listenerEpoch: 1 };
+  let release;
+  let started;
+  const entered = new Promise((resolve) => {
+    started = resolve;
+  });
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { core, server } = build({
+    health: () => state,
+    load: async (topic) => {
+      started();
+      await gate;
+      return { topic, version: 1 };
+    },
+  });
+  t.after(async () => {
+    release();
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const responsePromise = fetch(`http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`, {
+    headers: { Authorization: 'Bearer good' },
+  });
+  await entered;
+  state.listening = false;
+  state.listenerEpoch++;
+  server.listenerDisconnected();
+  const response = await responsePromise;
+  assert.equal(response.status, 503);
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(core.stats().subscribers, 0);
+});
+
+test('stalled second snapshot times out without leaking first bus data', async (t) => {
+  const other = `safebus:bus:${'d'.repeat(64)}`;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { core, server } = build({
+    setupTimeoutMs: 40,
+    load: async (topic) => {
+      if (topic === other) await gate;
+      return { topic, version: 1, latitude: 53 };
+    },
+  });
+  t.after(async () => {
+    release();
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const response = await fetch(
+    `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC},${other}`,
+    {
+      headers: { Authorization: 'Bearer good' },
+    },
+  );
+  assert.equal(response.status, 503);
+  assert.equal(await response.text(), '');
+  assert.equal(core.stats().subscribers, 0);
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(core.stats().subscribers, 0);
+});
+
+test('token expiry during multi-bus setup sends no snapshots', async (t) => {
+  const other = `safebus:bus:${'d'.repeat(64)}`;
+  let release;
+  let started;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const entered = new Promise((resolve) => {
+    started = resolve;
+  });
+  const expiring = { ...claims, exp: Math.floor(Date.now() / 1000) + 1 };
+  const { core, server } = build({
+    verify: async () => expiring,
+    load: async (topic) => {
+      if (topic === other) {
+        started();
+        await gate;
+      }
+      return { topic, version: 1, latitude: 53 };
+    },
+  });
+  t.after(async () => {
+    release();
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const pending = fetch(`http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC},${other}`, {
+    headers: { Authorization: 'Bearer good' },
+  });
+  await entered;
+  await new Promise((resolve) =>
+    setTimeout(resolve, Math.max(0, expiring.exp * 1000 - Date.now()) + 10),
+  );
+  release();
+  const response = await pending;
+  assert.equal(response.status, 503);
+  assert.equal(await response.text(), '');
+  assert.equal(core.stats().subscribers, 0);
+});
+
+test(
+  'established stream never sends a location after its token expires',
+  { timeout: 8000 },
+  async (t) => {
+    const expiring = { ...claims, exp: Math.floor(Date.now() / 1000) + 2 };
+    let version = 0;
+    const { core, server } = build({
+      verify: async () => expiring,
+      load: async (topic) => ({ topic, version: ++version }),
+    });
+    t.after(async () => {
+      core.close();
+      await server.close();
+    });
+    const address = await server.listen(0);
+    const response = await fetch(`http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`, {
+      headers: { Authorization: 'Bearer good' },
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    let initial = '';
+    while (!initial.includes('event: snapshot')) {
+      const item = await reader.read();
+      assert.equal(item.done, false);
+      initial += new TextDecoder().decode(item.value);
+    }
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.max(0, expiring.exp * 1000 - Date.now()) + 10),
+    );
+    core.markDirty(TOPIC);
+    let tail = '';
+    for (;;) {
+      const item = await reader.read();
+      if (item.done) break;
+      tail += new TextDecoder().decode(item.value);
+    }
+    assert.match(tail, /event: fallback/);
+    assert.doesNotMatch(tail, /event: update/);
+  },
+);
+
+test('stalled authentication gets a bounded retryable response', async (t) => {
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { core, server } = build({
+    setupTimeoutMs: 40,
+    verify: async () => {
+      await gate;
+      return claims;
+    },
+  });
+  t.after(async () => {
+    release();
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const response = await fetch(`http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`, {
+    headers: { Authorization: 'Bearer good' },
+  });
+  assert.equal(response.status, 503);
+  assert.equal(await response.text(), '');
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(core.stats().subscribers, 0);
+});
+
+test('successful multi-bus setup emits all snapshots after establishment', async (t) => {
+  const other = `safebus:bus:${'d'.repeat(64)}`;
+  const { core, server } = build();
+  t.after(async () => {
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const response = await fetch(
+    `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC},${other}`,
+    {
+      headers: { Authorization: 'Bearer good' },
+    },
+  );
+  assert.equal(response.status, 200);
+  const events = await readEvents(response, 2);
+  assert.deepEqual(new Set(events.map((event) => event.data.topic)), new Set([TOPIC, other]));
+});
+
+test('aborted clients do not release a stalled verification admission', async (t) => {
+  let release;
+  let started;
+  let calls = 0;
+  const entered = new Promise((resolve) => {
+    started = resolve;
+  });
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { core, server } = build({
+    maxConnections: 1,
+    verify: async () => {
+      calls++;
+      if (calls === 1) {
+        started();
+        await gate;
+      }
+      return claims;
+    },
+  });
+  t.after(async () => {
+    release();
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const url = `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`;
+  const controller = new AbortController();
+  const first = fetch(url, {
+    headers: { Authorization: 'Bearer good' },
+    signal: controller.signal,
+  });
+  await entered;
+  controller.abort();
+  await assert.rejects(first);
+  assert.equal((await fetch(url, { headers: { Authorization: 'Bearer good' } })).status, 503);
+  assert.equal(calls, 1);
+  release();
+});
+
+test('connection admission includes in-flight verification and releases denied slots', async (t) => {
+  let release;
+  let started;
+  let calls = 0;
+  const entered = new Promise((resolve) => {
+    started = resolve;
+  });
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { core, server } = build({
+    maxConnections: 1,
+    verify: async () => {
+      calls++;
+      if (calls === 1) {
+        started();
+        await gate;
+        return null;
+      }
+      return claims;
+    },
+  });
+  t.after(async () => {
+    release();
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const url = `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`;
+  const options = { headers: { Authorization: 'Bearer good' } };
+  const first = fetch(url, options);
+  await entered;
+  assert.equal((await fetch(url, options)).status, 503);
+  assert.equal(calls, 1);
+  release();
+  assert.equal((await first).status, 401);
+  const next = await fetch(url, options);
+  assert.equal(next.status, 200);
+  await next.body.cancel();
+});
+
 test('fanout stream requires a verified token and a reviewed topic', async (t) => {
   const { core, server } = build();
   t.after(async () => {
@@ -106,10 +454,9 @@ test('unauthorized guardians receive 403 and no state', async (t) => {
     await server.close();
   });
   const address = await server.listen(0);
-  const response = await fetch(
-    `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`,
-    { headers: { Authorization: 'Bearer good' } },
-  );
+  const response = await fetch(`http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`, {
+    headers: { Authorization: 'Bearer good' },
+  });
   assert.equal(response.status, 403);
 });
 
@@ -153,7 +500,13 @@ test('a 31-viewer HS256 cohort does not re-verify through the rate-limited /user
   const trusted = new Map(
     tokens.map((token) => [
       token,
-      { sub: 'guardian', session_id: '00000000-0000-0000-0000-000000000001', role: 'authenticated', aal: 'aal1', exp: 9999999999 },
+      {
+        sub: 'guardian',
+        session_id: '00000000-0000-0000-0000-000000000001',
+        role: 'authenticated',
+        aal: 'aal1',
+        exp: 9999999999,
+      },
     ]),
   );
   let remoteCalls = 0;
@@ -229,7 +582,7 @@ test('verification and authorization failures expose only sanitized diagnostics'
   response = await fetch(`http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`, {
     headers: { Authorization: 'Bearer good' },
   });
-  assert.equal(response.status, 403);
+  assert.equal(response.status, 503);
   assert.equal(authorizeFailure.server.diagnostics().authorizationErrors, 1);
   assert.deepEqual(authorizeFailure.server.diagnostics().authorizationSqlStates, { 42501: 1 });
   assert.equal(JSON.stringify(authorizeFailure.server.diagnostics()).includes('denied'), false);
@@ -246,14 +599,113 @@ test('authorization database failures return 503 instead of a false 403', async 
     await authorizeFailure.server.close();
   });
   const address = await authorizeFailure.server.listen(0);
-  const response = await fetch(
-    `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`,
-    { headers: { Authorization: 'Bearer good' } },
-  );
+  const response = await fetch(`http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`, {
+    headers: { Authorization: 'Bearer good' },
+  });
   assert.equal(response.status, 503);
   assert.equal(response.headers.get('retry-after'), '5');
   assert.deepEqual(authorizeFailure.server.diagnostics().statuses, { 503: 1 });
   assert.equal(authorizeFailure.server.diagnostics().authorizationErrors, 1);
   assert.equal(authorizeFailure.server.diagnostics().authorizationDenied, 0);
   assert.equal(JSON.stringify(authorizeFailure.server.diagnostics()).includes('reset'), false);
+});
+
+test('any topic authorization error retries the entire request instead of omitting a bus', async (t) => {
+  const other = `safebus:bus:${'d'.repeat(64)}`;
+  const { core, server } = build({
+    authorize: async (topic) => {
+      if (topic === other) throw Object.assign(Error('database failure'), { code: '42501' });
+      return true;
+    },
+  });
+  t.after(async () => {
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  for (const topics of [`${TOPIC},${other}`, `${other},${TOPIC}`]) {
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/tracking/live?topics=${topics}`,
+      {
+        headers: { Authorization: 'Bearer good' },
+      },
+    );
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('retry-after'), '5');
+    assert.equal(core.stats().subscribers, 0);
+  }
+});
+
+test('failed snapshot setup closes the entire multi-bus stream in either order', async (t) => {
+  const other = `safebus:bus:${'d'.repeat(64)}`;
+  const core = createFanoutCore({
+    authorize: async () => true,
+    load: async (topic) => {
+      if (topic === other) throw Error('synthetic database failure');
+      return { version: 1, topic };
+    },
+    onDeliver: () => true,
+  });
+  const server = createFanoutServer({
+    core,
+    authorize: async () => true,
+    verify: async () => claims,
+  });
+  t.after(async () => {
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  for (const topics of [`${TOPIC},${other}`, `${other},${TOPIC}`]) {
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/tracking/live?topics=${topics}`,
+      {
+        headers: { Authorization: 'Bearer good' },
+      },
+    );
+    assert.equal(response.status, 503);
+    assert.equal(await response.text(), '');
+    assert.equal(core.stats().subscribers, 0);
+  }
+});
+
+test('rejects oversized and invalid topic sets rather than silently omitting buses', async (t) => {
+  const { core, server } = build();
+  t.after(async () => {
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const valid = Array.from(
+    { length: 11 },
+    (_, i) => `safebus:bus:${i.toString(16).padStart(64, '0')}`,
+  );
+  for (const topics of [valid.join(','), `${TOPIC},invalid`]) {
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/tracking/live?topics=${topics}`,
+      {
+        headers: { Authorization: 'Bearer good' },
+      },
+    );
+    assert.equal(response.status, 400);
+    assert.equal(core.stats().subscribers, 0);
+  }
+});
+
+test('does not mark a stream ready if one requested bus is denied', async (t) => {
+  const other = `safebus:bus:${'d'.repeat(64)}`;
+  const { core, server } = build({ authorize: async (topic) => topic !== other });
+  t.after(async () => {
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const response = await fetch(
+    `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC},${other}`,
+    {
+      headers: { Authorization: 'Bearer good' },
+    },
+  );
+  assert.equal(response.status, 403);
+  assert.equal(core.stats().subscribers, 0);
 });
