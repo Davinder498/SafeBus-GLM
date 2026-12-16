@@ -51,6 +51,7 @@ async function start() {
       ssl: ca ? { ca, rejectUnauthorized: true } : undefined,
       onTopic: (topic) => core.markDirty(topic),
       onReconnect: () => core.reconcileAll(),
+      onDisconnect: () => fanout.listenerDisconnected(),
     });
     const core = createFanoutCore({
       coalesceMs: config.coalesceMs,

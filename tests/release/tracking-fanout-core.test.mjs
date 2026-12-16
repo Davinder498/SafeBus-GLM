@@ -79,6 +79,100 @@ function harness({ coalesceMs = 1000, maxConsecutiveDrops = 2 } = {}) {
   return { core, clock, deliveries, closed, state, grants, loads: () => loads, subscriber };
 }
 
+test('concurrent reconnects authorize each viewer but share an initial bus read', async () => {
+  let reads = 0;
+  let checks = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const core = createFanoutCore({
+    authorize: async () => {
+      checks++;
+      return {};
+    },
+    load: async (topic) => {
+      reads++;
+      await gate;
+      return { topic, version: 1 };
+    },
+    onDeliver: () => true,
+  });
+  const connections = Array.from({ length: 50 }, (_, index) =>
+    core.addSubscriber({ topic: TOPIC, claims: { ...claims, sub: `guardian-${index}` } }),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  release();
+  assert.equal((await Promise.all(connections)).filter((result) => result.ok).length, 50);
+  assert.equal(checks, 50);
+  assert.equal(reads, 1);
+  core.close();
+});
+
+test('an invalidation during the first read requires a fresh snapshot', async () => {
+  let release;
+  let reads = 0;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const versions = [];
+  const core = createFanoutCore({
+    authorize: async () => ({}),
+    load: async () => {
+      reads++;
+      if (reads === 1) {
+        await gate;
+        return { version: 1 };
+      }
+      return { version: 2 };
+    },
+    onDeliver: (_subscriber, snapshot) => {
+      versions.push(snapshot.version);
+      return true;
+    },
+  });
+  const connection = core.addSubscriber({ topic: TOPIC, claims });
+  await new Promise((resolve) => setImmediate(resolve));
+  core.markDirty(TOPIC);
+  release();
+  assert.equal((await connection).ok, true);
+  assert.equal(reads, 2);
+  assert.deepEqual(versions, [2]);
+  core.close();
+});
+
+test('expired or missing claims never receive a shared update', async () => {
+  const clock = manualClock();
+  const deliveries = [];
+  const closed = [];
+  let version = 0;
+  const core = createFanoutCore({
+    coalesceMs: 1000,
+    now: clock.now,
+    timers: clock.timers,
+    authorize: async () => ({}),
+    load: async () => ({ version: ++version, latitude: 53 }),
+    onDeliver: (_sub, state) => {
+      deliveries.push(state);
+      return true;
+    },
+    onRevoke: (_sub, reason) => closed.push(reason),
+  });
+  assert.equal((await core.addSubscriber({ topic: TOPIC, claims: { sub: 'missing' } })).ok, false);
+  assert.equal(
+    (await core.addSubscriber({ topic: TOPIC, claims: { ...claims, exp: 1002 } })).ok,
+    true,
+  );
+  assert.equal(deliveries.length, 1);
+  await clock.advance(2000);
+  core.markDirty(TOPIC);
+  await clock.advance(1500);
+  assert.equal(deliveries.length, 1);
+  assert.deepEqual(closed, ['authorization_expired']);
+  assert.equal(core.stats().subscribers, 0);
+  core.close();
+});
+
 test('one shared read serves fifty guardians on the same bus', async () => {
   const { core, clock, deliveries, loads, subscriber, state } = harness();
   for (let index = 0; index < 50; index += 1) {

@@ -17,6 +17,7 @@ export function createFanoutServer({
   heartbeatMs = 15000,
   maxBufferedBytes = 65536,
   maxConnections = 20000,
+  setupTimeoutMs = 8000,
   health = () => ({}),
   log = () => {},
 } = {}) {
@@ -24,6 +25,8 @@ export function createFanoutServer({
     throw new Error('Invalid fan-out server configuration.');
 
   const connections = new Set();
+  let admittedConnections = 0;
+  let setupsInFlight = 0;
   const startedAt = performance.now();
   const diagnostics = {
     statuses: {},
@@ -50,8 +53,7 @@ export function createFanoutServer({
   };
   const countSqlState = (code) => {
     if (typeof code !== 'string' || !/^[0-9A-Z]{5}$/.test(code)) return;
-    diagnostics.authorizationSqlStates[code] =
-      (diagnostics.authorizationSqlStates[code] ?? 0) + 1;
+    diagnostics.authorizationSqlStates[code] = (diagnostics.authorizationSqlStates[code] ?? 0) + 1;
   };
   const diagnosticsSnapshot = () => structuredClone(diagnostics);
 
@@ -100,7 +102,19 @@ export function createFanoutServer({
       response.end('Not found');
       return;
     }
-    if (connections.size >= maxConnections) {
+    const initialHealth = health();
+    if (initialHealth.listening === false) {
+      countStatus(503);
+      response.writeHead(503, { 'Retry-After': '5' });
+      response.end();
+      return;
+    }
+    const listenerEpoch = initialHealth.listenerEpoch;
+    const listenerChanged = () => {
+      const current = health();
+      return current.listening === false || current.listenerEpoch !== listenerEpoch;
+    };
+    if (admittedConnections >= maxConnections || setupsInFlight >= maxConnections) {
       diagnostics.connectionLimit++;
       countStatus(503);
       response.writeHead(503, { 'Retry-After': '5' });
@@ -108,7 +122,8 @@ export function createFanoutServer({
       return;
     }
     const header = request.headers.authorization;
-    const bearer = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : null;
+    const bearer =
+      typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : null;
     if (!bearer) {
       diagnostics.missingBearer++;
       countStatus(401);
@@ -116,138 +131,225 @@ export function createFanoutServer({
       response.end();
       return;
     }
-    let claims;
-    try {
-      claims = await verify(bearer);
-    } catch (error) {
-      diagnostics.verificationUnavailable++;
-      countErrorStatus(error?.authStatus);
-      countStatus(503);
-      response.writeHead(503, { 'Retry-After': '5' });
-      response.end();
-      return;
-    }
-    if (!claims) {
-      diagnostics.verificationDenied++;
-      countStatus(401);
-      response.writeHead(401);
-      response.end();
-      return;
-    }
-    const topics = [...new Set((url.searchParams.get('topics') ?? '').split(','))]
-      .map((topic) => topic.trim())
-      .filter((topic) => TOPIC.test(topic))
-      .slice(0, maxTopics);
-    if (topics.length === 0) {
-      diagnostics.invalidTopic++;
-      countStatus(400);
-      response.writeHead(400);
-      response.end();
-      return;
-    }
-    const since = Number(url.searchParams.get('since') ?? 0);
-    const sinceVersion = Number.isSafeInteger(since) && since > 0 ? since : 0;
-
-    // Authorize before opening the stream so an unauthorized request gets 403.
-    // A database failure is not a denial: return 503 so clients retry instead
-    // of caching a false "forbidden" result for a valid subscription.
-    const authorized = [];
-    let authorizationUnavailable = false;
-    for (const topic of topics) {
-      try {
-        if (await authorize(topic, claims)) authorized.push(topic);
-      } catch (error) {
-        diagnostics.authorizationErrors++;
-        countSqlState(error?.code);
-        if (error?.code !== '42501') authorizationUnavailable = true;
+    admittedConnections++;
+    setupsInFlight++;
+    let requestClosed = false;
+    let closeDuringSetup = null;
+    let setupTimer = setTimeout(() => {
+      requestClosed = true;
+      if (closeDuringSetup) closeDuringSetup('subscription_unavailable');
+      else if (!response.destroyed && !response.writableEnded) {
+        countStatus(503);
+        response.writeHead(503, { 'Retry-After': '5' });
+        response.end();
       }
-    }
-    if (authorized.length === 0) {
+    }, setupTimeoutMs);
+    if (typeof setupTimer.unref === 'function') setupTimer.unref();
+    response.once('close', () => {
+      admittedConnections--;
+      requestClosed = true;
+      if (setupTimer !== null) clearTimeout(setupTimer);
+      setupTimer = null;
+    });
+    try {
+      let claims;
+      try {
+        claims = await verify(bearer);
+      } catch (error) {
+        if (requestClosed) return;
+        diagnostics.verificationUnavailable++;
+        countErrorStatus(error?.authStatus);
+        countStatus(503);
+        response.writeHead(503, { 'Retry-After': '5' });
+        response.end();
+        return;
+      }
+      if (requestClosed) return;
+      if (!claims || !Number.isSafeInteger(claims.exp) || Date.now() >= claims.exp * 1000) {
+        diagnostics.verificationDenied++;
+        countStatus(401);
+        response.writeHead(401);
+        response.end();
+        return;
+      }
+      const topics = [
+        ...new Set((url.searchParams.get('topics') ?? '').split(',').map((topic) => topic.trim())),
+      ];
+      if (topics.length > maxTopics || topics.some((topic) => !TOPIC.test(topic))) {
+        diagnostics.invalidTopic++;
+        countStatus(400);
+        response.writeHead(400);
+        response.end();
+        return;
+      }
+      const since = Number(url.searchParams.get('since') ?? 0);
+      const sinceVersion = Number.isSafeInteger(since) && since > 0 ? since : 0;
+
+      // Authorize before opening the stream so an unauthorized request gets 403.
+      // A database failure is not a denial: return 503 so clients retry instead
+      // of caching a false "forbidden" result for a valid subscription.
+      const authorized = [];
+      let authorizationUnavailable = false;
+      for (const topic of topics) {
+        if (requestClosed) return;
+        try {
+          const authorizedAt = Date.now();
+          if (await authorize(topic, claims)) authorized.push({ topic, authorizedAt });
+        } catch (error) {
+          diagnostics.authorizationErrors++;
+          countSqlState(error?.code);
+          authorizationUnavailable = true;
+        }
+      }
+      if (requestClosed) return;
+      if (listenerChanged()) {
+        countStatus(503);
+        response.writeHead(503, { 'Retry-After': '5' });
+        response.end();
+        return;
+      }
       if (authorizationUnavailable) {
         countStatus(503);
         response.writeHead(503, { 'Retry-After': '5' });
         response.end();
         return;
       }
-      diagnostics.authorizationDenied++;
-      countStatus(403);
-      response.writeHead(403);
-      response.end();
-      return;
-    }
-
-    countStatus(200);
-    response.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-      'Content-Encoding': 'identity',
-    });
-    response.write('retry: 5000\n\n');
-    const connection = { response, subscribers: new Set(), heartbeat: null, closed: false };
-    connections.add(connection);
-
-    const closeConnection = (reason) => {
-      if (connection.closed) return;
-      connection.closed = true;
-      if (connection.heartbeat !== null) clearInterval(connection.heartbeat);
-      for (const id of connection.subscribers) core.removeSubscriber(id);
-      connection.subscribers.clear();
-      connections.delete(connection);
-      end(response, 'fallback', { reason });
-    };
-
-    request.on('close', () => {
-      if (connection.closed) return;
-      connection.closed = true;
-      if (connection.heartbeat !== null) clearInterval(connection.heartbeat);
-      for (const id of connection.subscribers) core.removeSubscriber(id);
-      connection.subscribers.clear();
-      connections.delete(connection);
-    });
-
-    const deliver = send(response);
-    for (const topic of authorized) {
-      try {
-        const result = await core.addSubscriber({
-          topic,
-          claims,
-          sinceVersion,
-          send: deliver,
-          onClose: (reason) => closeConnection(reason),
-          granted: true,
-        });
-        if (result.ok) connection.subscribers.add(result.id);
-        else diagnostics.subscriberFailures++;
-      } catch {
-        // One failed topic must not close the others.
-        diagnostics.subscriberFailures++;
-      }
-    }
-    if (connection.subscribers.size === 0) {
-      closeConnection('unauthorized');
-      return;
-    }
-    connection.heartbeat = setInterval(() => {
-      if (response.destroyed || response.writableEnded) {
-        closeConnection('closed');
+      if (authorized.length !== topics.length) {
+        diagnostics.authorizationDenied++;
+        countStatus(403);
+        response.writeHead(403);
+        response.end();
         return;
       }
-      try {
-        response.write(': ping\n\n');
-      } catch {
-        closeConnection('closed');
+
+      const connection = { response, subscribers: new Set(), heartbeat: null, closed: false };
+      connections.add(connection);
+      const buffered = new Map();
+      let established = false;
+
+      const closeConnection = (reason) => {
+        if (connection.closed) return;
+        connection.closed = true;
+        if (setupTimer !== null) clearTimeout(setupTimer);
+        if (connection.heartbeat !== null) clearInterval(connection.heartbeat);
+        for (const id of connection.subscribers) core.removeSubscriber(id);
+        connection.subscribers.clear();
+        connections.delete(connection);
+        buffered.clear();
+        if (!response.headersSent && !response.destroyed && !response.writableEnded) {
+          countStatus(503);
+          response.writeHead(503, { 'Retry-After': '5' });
+          response.end();
+        } else end(response, 'fallback', { reason });
+      };
+      connection.close = closeConnection;
+      closeDuringSetup = closeConnection;
+
+      response.once('close', () => {
+        if (connection.closed) return;
+        connection.closed = true;
+        if (setupTimer !== null) clearTimeout(setupTimer);
+        if (connection.heartbeat !== null) clearInterval(connection.heartbeat);
+        for (const id of connection.subscribers) core.removeSubscriber(id);
+        connection.subscribers.clear();
+        connections.delete(connection);
+        buffered.clear();
+      });
+
+      const deliverDirect = send(response);
+      const deliver = (subscriber, snapshot, kind) => {
+        if (connection.closed) return false;
+        if (established) return deliverDirect(subscriber, snapshot, kind);
+        buffered.set(subscriber.id, { snapshot, kind });
+        return true;
+      };
+      for (const { topic, authorizedAt } of authorized) {
+        if (connection.closed) break;
+        try {
+          const result = await core.addSubscriber({
+            topic,
+            claims,
+            sinceVersion,
+            send: deliver,
+            onClose: (reason) => closeConnection(reason),
+            granted: true,
+            authorizedAt,
+          });
+          if (result.ok) {
+            if (connection.closed) core.removeSubscriber(result.id);
+            else connection.subscribers.add(result.id);
+          } else {
+            diagnostics.subscriberFailures++;
+            closeConnection('subscription_unavailable');
+            return;
+          }
+        } catch {
+          diagnostics.subscriberFailures++;
+          closeConnection('subscription_unavailable');
+          return;
+        }
       }
-    }, heartbeatMs);
-    if (typeof connection.heartbeat.unref === 'function') connection.heartbeat.unref();
+      if (connection.closed) return;
+      if (!Number.isSafeInteger(claims.exp) || Date.now() >= claims.exp * 1000) {
+        closeConnection('authorization_expired');
+        return;
+      }
+      if (listenerChanged()) {
+        closeConnection('tracking_unavailable');
+        return;
+      }
+      if (connection.subscribers.size === 0) {
+        closeConnection('unauthorized');
+        return;
+      }
+      if ([...connection.subscribers].some((id) => !core.subscriberCurrent(id))) {
+        closeConnection('authorization_expired');
+        return;
+      }
+      clearTimeout(setupTimer);
+      setupTimer = null;
+      try {
+        countStatus(200);
+        response.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+          'Content-Encoding': 'identity',
+        });
+        response.write('retry: 5000\n\n');
+        established = true;
+        for (const { snapshot, kind } of buffered.values()) writeEvent(response, kind, snapshot);
+      } catch {
+        closeConnection('subscription_unavailable');
+        return;
+      }
+      buffered.clear();
+      connection.heartbeat = setInterval(() => {
+        if (response.destroyed || response.writableEnded) {
+          closeConnection('closed');
+          return;
+        }
+        try {
+          response.write(': ping\n\n');
+        } catch {
+          closeConnection('closed');
+        }
+      }, heartbeatMs);
+      if (typeof connection.heartbeat.unref === 'function') connection.heartbeat.unref();
+    } finally {
+      setupsInFlight--;
+    }
   });
 
-  server.maxConnections = maxConnections;
+  server.maxConnections = maxConnections + Math.min(128, maxConnections);
 
   return {
     server,
     diagnostics: diagnosticsSnapshot,
+    listenerDisconnected() {
+      for (const connection of [...connections]) connection.close('tracking_unavailable');
+    },
     listen(port, host = '127.0.0.1') {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
