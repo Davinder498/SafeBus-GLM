@@ -76,6 +76,7 @@ export function createFanoutCore({
 
   const buses = new Map();
   const subscribers = new Map();
+  const initialSnapshots = new Map();
   let nextId = 1;
   let closed = false;
 
@@ -103,6 +104,14 @@ export function createFanoutCore({
 
   const send = (subscriber, snapshot, kind) => {
     if (subscriber.closed || closed) return;
+    if (
+      !Number.isSafeInteger(subscriber.claims.exp) ||
+      now() >= subscriber.claims.exp * 1000 ||
+      now() - subscriber.authorizedAt >= revalidateMs
+    ) {
+      revoke(subscriber, 'authorization_expired');
+      return;
+    }
     const delivered = (subscriber.send ?? onDeliver)(subscriber, snapshot, kind);
     if (delivered === false) {
       subscriber.drops += 1;
@@ -151,13 +160,23 @@ export function createFanoutCore({
     for (const subscriber of current) {
       if (subscriber.closed) continue;
       try {
+        const checkStartedAt = now();
         const grant = await authorize(subscriber.topic, subscriber.claims);
         if (!grant) {
           metrics.authFailures += 1;
           revoke(subscriber, 'unauthorized');
           continue;
         }
-        subscriber.authorizedAt = now();
+        if (subscriber.closed) continue;
+        if (
+          !Number.isSafeInteger(subscriber.claims.exp) ||
+          now() >= subscriber.claims.exp * 1000 ||
+          now() - checkStartedAt >= revalidateMs
+        ) {
+          revoke(subscriber, 'authorization_expired');
+          continue;
+        }
+        subscriber.authorizedAt = checkStartedAt;
         subscriber.busNumber = grant.busNumber ?? subscriber.busNumber;
         authorizedClaims = subscriber.claims;
       } catch {
@@ -237,6 +256,9 @@ export function createFanoutCore({
 
   const markDirty = (topic) => {
     if (closed || typeof topic !== 'string' || !topic) return;
+    const initial = initialSnapshots.get(topic);
+    if (initial) initial.invalidated = true;
+    initialSnapshots.delete(topic);
     const bus = buses.get(topic);
     if (!bus || bus.subscribers.size === 0) return;
     metrics.coalescedEvents += 1;
@@ -254,9 +276,18 @@ export function createFanoutCore({
     send: sendFn,
     onClose,
     granted = false,
+    authorizedAt: priorAuthorizedAt,
   }) => {
     if (closed) return { ok: false, status: 503 };
     if (typeof topic !== 'string' || !topic || !claims) return { ok: false, status: 400 };
+    const grantStartedAt = granted ? priorAuthorizedAt : now();
+    if (
+      !Number.isFinite(grantStartedAt) ||
+      grantStartedAt > now() ||
+      !Number.isSafeInteger(claims.exp) ||
+      now() >= claims.exp * 1000
+    )
+      return { ok: false, status: 403 };
     const grant = granted ? { ok: true } : await authorize(topic, claims);
     if (!grant) return { ok: false, status: 403 };
     const existing = buses.get(topic);
@@ -266,8 +297,33 @@ export function createFanoutCore({
       existing.cachedSnapshot.version >= sinceVersion
         ? existing.cachedSnapshot
         : null;
-    const snapshot = cached ?? (await load(topic, claims));
-    if (!snapshot) return { ok: false, status: 403 };
+    let snapshot = cached;
+    while (!snapshot && !closed) {
+      let pending = initialSnapshots.get(topic);
+      if (!pending) {
+        pending = {
+          promise: Promise.resolve().then(() => load(topic, claims)),
+          invalidated: false,
+        };
+        initialSnapshots.set(topic, pending);
+        const current = pending;
+        void current.promise.then(
+          () => {
+            if (initialSnapshots.get(topic) === current) initialSnapshots.delete(topic);
+          },
+          () => {
+            if (initialSnapshots.get(topic) === current) initialSnapshots.delete(topic);
+          },
+        );
+      }
+      const result = await pending.promise;
+      if (!pending.invalidated) {
+        snapshot = result;
+        break;
+      }
+    }
+    if (!snapshot || closed || now() >= claims.exp * 1000 || now() - grantStartedAt >= revalidateMs)
+      return { ok: false, status: 403 };
     const subscriber = {
       id: nextId++,
       topic,
@@ -275,7 +331,7 @@ export function createFanoutCore({
       send: typeof sendFn === 'function' ? sendFn : null,
       onClose: typeof onClose === 'function' ? onClose : null,
       busNumber: grant.busNumber ?? snapshot.busNumber ?? null,
-      authorizedAt: now(),
+      authorizedAt: grantStartedAt,
       lastDeliveredVersion: Number.isSafeInteger(sinceVersion) ? sinceVersion : 0,
       lastDeliveredKey: null,
       drops: 0,
@@ -296,6 +352,16 @@ export function createFanoutCore({
   };
 
   const removeSubscriber = (id) => remove(id);
+  const subscriberCurrent = (id) => {
+    const subscriber = subscribers.get(id);
+    return Boolean(
+      subscriber &&
+      !subscriber.closed &&
+      Number.isSafeInteger(subscriber.claims.exp) &&
+      now() < subscriber.claims.exp * 1000 &&
+      now() - subscriber.authorizedAt < revalidateMs,
+    );
+  };
 
   const revalidateTopic = (topic) => {
     const bus = buses.get(topic);
@@ -337,6 +403,7 @@ export function createFanoutCore({
     }
     buses.clear();
     subscribers.clear();
+    initialSnapshots.clear();
     metrics.subscribers = 0;
     metrics.buses = 0;
   };
@@ -344,6 +411,7 @@ export function createFanoutCore({
   return {
     addSubscriber,
     removeSubscriber,
+    subscriberCurrent,
     markDirty,
     revalidateTopic,
     reconcileTopic,

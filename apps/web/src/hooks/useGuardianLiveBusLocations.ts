@@ -78,7 +78,8 @@ export function useGuardianLiveBusLocations(
     sharedTopics: surface === 'map' ? sharedTopics : [],
     ...intervals,
     ...(streamHealthy ? { intervalMs: 60_000, liveMinIntervalMs: 60_000 } : {}),
-    jitterMs: surface === 'map' ? 0 : 5_000,
+    jitterMs: surface === 'map' ? 1_000 : 5_000,
+    recoveryJitterMs: surface === 'map' ? 5_000 : 0,
     maxRetryMs: surface === 'map' ? 15_000 : 120_000,
     throttleLocationOnly: true,
   });

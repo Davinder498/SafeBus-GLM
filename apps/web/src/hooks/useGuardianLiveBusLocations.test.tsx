@@ -99,7 +99,7 @@ async function advance(ms: number) {
 beforeEach(() => {
   vi.useFakeTimers();
   surface = 'map';
-  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  vi.spyOn(Math, 'random').mockReturnValue(0);
   mocks.user = { id: 'guardian-a' };
   mocks.fetch.mockReset().mockResolvedValue([location]);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -255,6 +255,7 @@ describe('guardian location verification lifecycle', () => {
   });
 
   it('does not restore disconnected data from an in-flight response', async () => {
+    vi.mocked(Math.random).mockReturnValue(0.5);
     await render();
     const slow = deferred();
     mocks.fetch.mockReturnValueOnce(slow.promise);
@@ -346,6 +347,7 @@ it('caps map GPS bursts at one read per three seconds and ignores legacy GPS eve
 });
 
 it('summary screens ignore legacy GPS, poll with jitter, and immediately recheck control changes', async () => {
+  vi.mocked(Math.random).mockReturnValue(0.5);
   surface = 'summary';
   await render();
   for (let i = 0; i < 10; i++) {
