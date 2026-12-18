@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFanoutDb } from '../../apps/tracking-fanout/db.mjs';
+import { renewalSweepIntervalMs } from '../../apps/tracking-fanout/config.mjs';
+
+test('renewal sweeps start before the shortest supported authorization deadline', () => {
+  assert.equal(renewalSweepIntervalMs(5000, 5000), 1250);
+  assert.equal(renewalSweepIntervalMs(10000, 60000), 10000);
+  assert.equal(renewalSweepIntervalMs(15000, 15000), 3750);
+});
 
 class FakeClient {
   static instances = [];
