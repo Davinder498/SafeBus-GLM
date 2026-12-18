@@ -32,6 +32,8 @@ export function createMetrics() {
     fallbacks: 0,
     revocations: 0,
     authFailures: 0,
+    authSaturated: 0,
+    authTimeouts: 0,
     loadErrors: 0,
     coalescedEvents: 0,
     peakSubscribersPerBus: 0,
@@ -54,6 +56,8 @@ export function createFanoutCore({
   revalidateMs = 300000,
   maxConsecutiveDrops = 6,
   snapshotCacheMs = 1000,
+  reauthorizationConcurrency = 4,
+  reauthorizationTimeoutMs = 3000,
   now = Date.now,
   load,
   authorize,
@@ -67,6 +71,8 @@ export function createFanoutCore({
   integer(revalidateMs, 'revalidateMs', coalesceMs, 3600000);
   integer(maxConsecutiveDrops, 'maxConsecutiveDrops', 1, 100);
   integer(snapshotCacheMs, 'snapshotCacheMs', 0, 5000);
+  integer(reauthorizationConcurrency, 'reauthorizationConcurrency', 1, 64);
+  integer(reauthorizationTimeoutMs, 'reauthorizationTimeoutMs', 1, 60000);
   if (
     typeof load !== 'function' ||
     typeof authorize !== 'function' ||
@@ -79,6 +85,7 @@ export function createFanoutCore({
   const initialSnapshots = new Map();
   let nextId = 1;
   let closed = false;
+  let activeRenewals = 0;
 
   const busFor = (topic) => {
     let bus = buses.get(topic);
@@ -142,6 +149,7 @@ export function createFanoutCore({
     const subscriber = subscribers.get(id);
     if (!subscriber) return;
     subscriber.closed = true;
+    subscriber.cancelRenewal?.();
     subscribers.delete(id);
     metrics.subscribers = subscribers.size;
     const bus = buses.get(subscriber.topic);
@@ -154,34 +162,84 @@ export function createFanoutCore({
     }
   };
 
+  // Each viewer is checked independently. Slots are held until the underlying
+  // operation actually settles, even if the response deadline has elapsed.
+  // This prevents stalled database calls from multiplying across sweeps.
+  const renewSubscriber = (subscriber) => {
+    if (subscriber.renewal) return subscriber.renewal;
+    if (subscriber.closed || closed) return Promise.resolve(false);
+    const started = now();
+    const expiresAt = Math.min(
+      subscriber.authorizedAt + revalidateMs,
+      subscriber.claims.exp * 1000,
+    );
+    if (!Number.isSafeInteger(subscriber.claims.exp) || started >= expiresAt) {
+      revoke(subscriber, 'authorization_expired');
+      return Promise.resolve(false);
+    }
+    if (activeRenewals >= reauthorizationConcurrency) {
+      metrics.authSaturated += 1;
+      // Preserve the existing grant until its original deadline. A later sweep
+      // retries this viewer; send() still fails closed at the deadline.
+      return Promise.resolve(false);
+    }
+    activeRenewals++;
+    const operation = Promise.resolve()
+      .then(() => authorize(subscriber.topic, subscriber.claims))
+      .finally(() => {
+        activeRenewals--;
+      });
+    const promise = new Promise((resolve) => {
+      let finished = false;
+      const finish = (grant, error) => {
+        if (finished) return;
+        finished = true;
+        timers.clearTimeout(deadline);
+        if (subscriber.closed || closed) return resolve(false);
+        if (now() >= expiresAt) {
+          revoke(subscriber, 'authorization_expired');
+          return resolve(false);
+        }
+        if (error || !grant) {
+          metrics.authFailures += 1;
+          revoke(subscriber, error ? 'authorization_unavailable' : 'unauthorized');
+          return resolve(false);
+        }
+        subscriber.authorizedAt = started;
+        subscriber.busNumber = grant.busNumber ?? subscriber.busNumber;
+        resolve(true);
+      };
+      const deadline = timers.setTimeout(
+        () => {
+          metrics.authTimeouts += 1;
+          finish(null, true);
+        },
+        Math.min(reauthorizationTimeoutMs, Math.max(1, expiresAt - started)),
+      );
+      if (typeof deadline?.unref === 'function') deadline.unref();
+      subscriber.cancelRenewal = () => finish(null, true);
+      operation.then(
+        (grant) => finish(grant, false),
+        () => finish(null, true),
+      );
+    });
+    subscriber.renewal = promise;
+    void promise.then(() => {
+      if (subscriber.renewal === promise) {
+        subscriber.renewal = null;
+        subscriber.cancelRenewal = null;
+      }
+    });
+    return promise;
+  };
+
   const revalidate = async (bus) => {
     const current = [...bus.subscribers];
     let authorizedClaims = null;
     for (const subscriber of current) {
       if (subscriber.closed) continue;
-      try {
-        const checkStartedAt = now();
-        const grant = await authorize(subscriber.topic, subscriber.claims);
-        if (!grant) {
-          metrics.authFailures += 1;
-          revoke(subscriber, 'unauthorized');
-          continue;
-        }
-        if (subscriber.closed) continue;
-        if (
-          !Number.isSafeInteger(subscriber.claims.exp) ||
-          now() >= subscriber.claims.exp * 1000 ||
-          now() - checkStartedAt >= revalidateMs
-        ) {
-          revoke(subscriber, 'authorization_expired');
-          continue;
-        }
-        subscriber.authorizedAt = checkStartedAt;
-        subscriber.busNumber = grant.busNumber ?? subscriber.busNumber;
+      if (await renewSubscriber(subscriber)) {
         authorizedClaims = subscriber.claims;
-      } catch {
-        metrics.authFailures += 1;
-        revoke(subscriber, 'authorization_unavailable');
       }
     }
     bus.claims = authorizedClaims;
@@ -213,10 +271,20 @@ export function createFanoutCore({
       let snapshot = claims ? await load(topic, claims) : null;
       if (!snapshot) {
         const stillAuthorized = await revalidate(bus);
-        if (!stillAuthorized) return;
+        if (!stillAuthorized) {
+          // A saturated renewal pool may leave a still-valid viewer in place.
+          // Retain one cadence-bounded retry so the last update is not lost.
+          if (bus.subscribers.size > 0) bus.dirty = true;
+          return;
+        }
         snapshot = bus.claims ? await load(topic, bus.claims) : null;
       }
-      if (!snapshot) return;
+      if (!snapshot) {
+        // An authorized viewer with no readable state cannot remain silently
+        // connected: release the whole affected bus to its safe fallback.
+        for (const subscriber of [...bus.subscribers]) revoke(subscriber, 'tracking_unavailable');
+        return;
+      }
       bus.lastVersion = snapshot.version;
       bus.lastSnapshot = snapshot;
       const nextKey = snapshotKey(snapshot);
@@ -385,15 +453,28 @@ export function createFanoutCore({
       (results) => results.filter(Boolean).length,
     );
 
-  const sweepExpired = async () => {
-    const current = [...subscribers.values()];
-    const topics = new Set();
-
-    for (const subscriber of current) {
-      if (subscriber.closed) continue;
-      if (now() - subscriber.authorizedAt >= revalidateMs) topics.add(subscriber.topic);
-    }
-    for (const topic of topics) await revalidateTopic(topic);
+  let sweepInProgress = null;
+  const sweepExpired = () => {
+    if (sweepInProgress) return sweepInProgress;
+    const due = [...subscribers.values()]
+      .filter(
+        (subscriber) => !subscriber.closed && now() - subscriber.authorizedAt >= revalidateMs / 2,
+      )
+      .sort(
+        (a, b) =>
+          Math.min(a.authorizedAt + revalidateMs, a.claims.exp * 1000) -
+          Math.min(b.authorizedAt + revalidateMs, b.claims.exp * 1000),
+      );
+    let next = 0;
+    const worker = async () => {
+      while (!closed && next < due.length) await renewSubscriber(due[next++]);
+    };
+    sweepInProgress = Promise.all(
+      Array.from({ length: Math.min(reauthorizationConcurrency, due.length) }, worker),
+    ).finally(() => {
+      sweepInProgress = null;
+    });
+    return sweepInProgress;
   };
 
   const close = () => {
