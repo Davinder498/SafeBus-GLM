@@ -6,13 +6,27 @@ import {
   type UseGuardianLiveBusLocationsResult,
 } from './useGuardianLiveBusLocations';
 import type { GuardianStudentLiveBusLocation } from '@/types/guardianLiveBusLocation';
+import type * as TrackingFanoutModule from '@/lib/trackingFanout';
+import type { FanoutSnapshot } from '@/lib/trackingFanout';
 
 const mocks = vi.hoisted(() => ({
   user: { id: 'guardian-a' } as { id: string } | null,
   fetch: vi.fn(),
+  stream: vi.fn(),
+  streams: [] as unknown[],
   disconnect: () => {},
   invalidate: (_kind?: 'location' | 'change') => {},
   sharedInvalidate: (_kind?: 'location' | 'change') => {},
+}));
+vi.mock('@/lib/supabase', () => ({
+  supabase: {
+    auth: { getSession: async () => ({ data: { session: { access_token: 'synthetic' } } }) },
+  },
+}));
+vi.mock('@/lib/trackingFanout', async (original) => ({
+  ...(await original<typeof TrackingFanoutModule>()),
+  TRACKING_FANOUT_ENABLED: true,
+  runTrackingFanout: mocks.stream,
 }));
 vi.mock('@/contexts/useAuth', () => ({ useAuth: () => ({ user: mocks.user }) }));
 vi.mock('@/services/guardianLiveBusLocationService', () => ({
@@ -73,10 +87,13 @@ const location: GuardianStudentLiveBusLocation = {
 };
 
 let surface: 'map' | 'summary' = 'map';
+let topics: string[] = [];
+let renders: UseGuardianLiveBusLocationsResult[] = [];
 let root: Root;
 let result: UseGuardianLiveBusLocationsResult;
 function Probe() {
-  result = useGuardianLiveBusLocations([], surface);
+  result = useGuardianLiveBusLocations(topics, surface);
+  renders.push(result);
   return null;
 }
 async function render(strict = false) {
@@ -99,6 +116,13 @@ async function advance(ms: number) {
 beforeEach(() => {
   vi.useFakeTimers();
   surface = 'map';
+  topics = [];
+  renders = [];
+  mocks.streams = [];
+  mocks.stream.mockReset().mockImplementation((options) => {
+    mocks.streams.push(options);
+    return Promise.resolve();
+  });
   vi.spyOn(Math, 'random').mockReturnValue(0);
   mocks.user = { id: 'guardian-a' };
   mocks.fetch.mockReset().mockResolvedValue([location]);
@@ -110,6 +134,112 @@ afterEach(async () => {
   await act(async () => root.unmount());
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+type StreamRun = {
+  signal: AbortSignal;
+  handlers: {
+    onSnapshot: (snapshot: FanoutSnapshot) => void;
+    onState: (state: 'connected' | 'unavailable') => void;
+    onFallback: (reason: string) => void;
+  };
+};
+const topicA = `safebus:bus:${'a'.repeat(64)}`;
+const topicB = `safebus:bus:${'b'.repeat(64)}`;
+function streamSnapshot(topic: string, latitude = 52) {
+  return {
+    topic,
+    busNumber: '42',
+    tripStatus: 'active' as const,
+    version: 1,
+    recordedAt: new Date().toISOString(),
+    latitude,
+    longitude: -113,
+    accuracyM: 5,
+    locationState: 'fresh' as const,
+  };
+}
+function position(value: UseGuardianLiveBusLocationsResult) {
+  return value.state.kind === 'ready' ? value.state.locations[0]?.latitude : undefined;
+}
+
+describe('fanout snapshot scope', () => {
+  it('excludes previous user data synchronously and ignores late callbacks', async () => {
+    topics = [topicA];
+    mocks.fetch.mockResolvedValue([{ ...location, trackingTopic: topicA }]);
+    await render();
+    const first = mocks.streams[0] as StreamRun;
+    await act(async () => {
+      first.handlers.onSnapshot(streamSnapshot(topicA));
+      first.handlers.onState('connected');
+    });
+    expect(position(result)).toBe(52);
+    renders = [];
+    mocks.user = { id: 'guardian-b' };
+    await render();
+    expect(first.signal.aborted).toBe(true);
+    expect(renders.every((value) => position(value) !== 52)).toBe(true);
+    const second = mocks.streams.at(-1) as StreamRun;
+    await act(async () => {
+      first.handlers.onSnapshot(streamSnapshot(topicA, 53));
+      first.handlers.onState('connected');
+    });
+    expect(position(result)).not.toBe(53);
+    await act(async () => {
+      second.handlers.onSnapshot(streamSnapshot(topicA, 54));
+      second.handlers.onState('connected');
+    });
+    expect(position(result)).toBe(54);
+  });
+
+  it('excludes prior topics before effect cleanup and ignores old or unrequested topics', async () => {
+    topics = [topicA];
+    mocks.fetch.mockResolvedValue([{ ...location, trackingTopic: topicA }]);
+    await render();
+    const first = mocks.streams[0] as StreamRun;
+    await act(async () => {
+      first.handlers.onSnapshot(streamSnapshot(topicA));
+      first.handlers.onState('connected');
+    });
+    expect(position(result)).toBe(52);
+    renders = [];
+    topics = [topicB];
+    await render();
+    expect(first.signal.aborted).toBe(true);
+    expect(renders.every((value) => position(value) !== 52)).toBe(true);
+    const second = mocks.streams.at(-1) as StreamRun;
+    await act(async () => {
+      first.handlers.onSnapshot(streamSnapshot(topicA, 53));
+      second.handlers.onSnapshot(streamSnapshot(topicA, 54));
+      second.handlers.onState('connected');
+    });
+    expect(position(result)).toBe(51);
+  });
+
+  it('keeps map verification cadence when v2 locations lack topics', async () => {
+    topics = [topicA];
+    mocks.fetch.mockResolvedValue([location]);
+    await render();
+    const stream = mocks.streams[0] as StreamRun;
+    await act(async () => stream.handlers.onState('connected'));
+    const calls = mocks.fetch.mock.calls.length;
+    await advance(15_000);
+    expect(mocks.fetch).toHaveBeenCalledTimes(calls + 1);
+  });
+
+  it('clears cached positions when a live stream falls back', async () => {
+    topics = [topicA];
+    mocks.fetch.mockResolvedValue([{ ...location, trackingTopic: topicA }]);
+    await render();
+    const stream = mocks.streams[0] as StreamRun;
+    await act(async () => {
+      stream.handlers.onSnapshot(streamSnapshot(topicA));
+      stream.handlers.onState('connected');
+    });
+    expect(position(result)).toBe(52);
+    await act(async () => stream.handlers.onFallback('revoked'));
+    expect(position(result)).toBe(51);
+  });
 });
 
 describe('guardian location verification lifecycle', () => {

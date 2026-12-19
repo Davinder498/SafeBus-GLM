@@ -16,6 +16,7 @@ const base: GuardianStudentLiveBusLocation = {
   studentGrade: '4',
   assignmentState: 'assigned',
   busNumber: '42',
+  trackingTopic: topic,
   licensePlate: 'TEST',
   hasActiveTrip: true,
   locationState: 'fresh',
@@ -75,9 +76,9 @@ describe('merging shared state', () => {
       locationState: 'fresh',
       locationAgeSeconds: 5,
     });
-    expect(mergeFanoutSnapshot([{ ...base, busNumber: '7' }], snapshot())).toEqual([
-      { ...base, busNumber: '7' },
-    ]);
+    const other = { ...base, trackingTopic: `safebus:bus:${'b'.repeat(64)}` };
+    expect(mergeFanoutSnapshot([other], snapshot())).toEqual([other]);
+    expect(mergeFanoutSnapshot([{ ...base, trackingTopic: null }], snapshot())).toEqual([{ ...base, trackingTopic: null }]);
   });
 
   it('never regresses an older sample', () => {
