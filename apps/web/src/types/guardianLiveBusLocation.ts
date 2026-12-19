@@ -13,6 +13,7 @@ export interface GuardianStudentLiveBusLocation {
   studentGrade: string | null;
   assignmentState: GuardianBusAssignmentState;
   busNumber: string | null;
+  trackingTopic?: string | null;
   licensePlate: string | null;
   hasActiveTrip: boolean;
   locationState: GuardianLiveBusLocationState;

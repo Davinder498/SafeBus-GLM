@@ -26,40 +26,75 @@ export interface UseGuardianLiveBusLocationsResult {
   refresh: () => void;
 }
 
+const EMPTY_FANOUT_SNAPSHOTS = new Map<string, FanoutSnapshot>();
+
 function useTrackingFanoutSnapshots(topics: readonly string[], enabled: boolean) {
   const { user } = useAuth();
-  const [snapshots, setSnapshots] = useState<Map<string, FanoutSnapshot>>(() => new Map());
-  const [state, setState] = useState<TrackingConnectionState>('connecting');
-  const topicKey = JSON.stringify([...topics].sort());
+  const topicKey = JSON.stringify([...new Set(topics)].sort());
   const userId = user?.id ?? null;
+  const scope = enabled && userId && topics.length > 0 ? JSON.stringify([userId, topicKey]) : null;
+  const [cache, setCache] = useState<{
+    scope: string | null;
+    snapshots: Map<string, FanoutSnapshot>;
+    state: TrackingConnectionState;
+  }>({ scope: null, snapshots: EMPTY_FANOUT_SNAPSHOTS, state: 'unavailable' });
+
   useEffect(() => {
     const selected = JSON.parse(topicKey) as string[];
-    if (!enabled || !userId || !supabase || selected.length === 0) {
-      setSnapshots(new Map());
-      setState('unavailable');
+    if (!scope || !supabase) {
+      setCache({ scope: null, snapshots: EMPTY_FANOUT_SNAPSHOTS, state: 'unavailable' });
       return;
     }
     const client = supabase;
     const controller = new AbortController();
+    const selectedTopics = new Set(selected);
+    setCache({ scope, snapshots: new Map(), state: 'connecting' });
     void runTrackingFanout({
       topics: selected,
       signal: controller.signal,
       getAccessToken: async () =>
         (await client.auth.getSession()).data.session?.access_token ?? null,
       handlers: {
-        onSnapshot: (snapshot) =>
-          setSnapshots((previous) => {
-            const next = new Map(previous);
-            next.set(snapshot.topic, snapshot);
-            return next;
-          }),
-        onState: setState,
-        onFallback: () => setState('reconnecting'),
+        onSnapshot: (snapshot) => {
+          if (controller.signal.aborted || !selectedTopics.has(snapshot.topic)) return;
+          setCache((previous) => {
+            if (controller.signal.aborted || previous.scope !== scope) return previous;
+            const snapshots = new Map(previous.snapshots);
+            snapshots.set(snapshot.topic, snapshot);
+            return { ...previous, snapshots };
+          });
+        },
+        onState: (state) => {
+          if (controller.signal.aborted) return;
+          setCache((previous) => {
+            if (controller.signal.aborted || previous.scope !== scope) return previous;
+            return {
+              ...previous,
+              state,
+              snapshots: state === 'connected' ? previous.snapshots : new Map(),
+            };
+          });
+        },
+        onFallback: () => {
+          if (controller.signal.aborted) return;
+          setCache((previous) => {
+            if (controller.signal.aborted || previous.scope !== scope) return previous;
+            return { ...previous, state: 'reconnecting', snapshots: new Map() };
+          });
+        },
       },
     });
     return () => controller.abort();
-  }, [enabled, userId, topicKey]);
-  return { snapshots, state };
+  }, [scope, topicKey]);
+
+  // A new identity or topic set must never render the previous scope's cache,
+  // even before React runs effect cleanup or starts the next subscription.
+  return cache.scope === scope && scope !== null
+    ? cache
+    : {
+        snapshots: EMPTY_FANOUT_SNAPSHOTS,
+        state: scope ? ('connecting' as const) : ('unavailable' as const),
+      };
 }
 
 /** Poll the scoped RPC and revalidate on private tracking invalidations. */
@@ -69,7 +104,8 @@ export function useGuardianLiveBusLocations(
 ): UseGuardianLiveBusLocationsResult {
   const fanout = TRACKING_FANOUT_ENABLED && surface === 'map';
   const streamed = useTrackingFanoutSnapshots(sharedTopics, fanout);
-  const streamHealthy = fanout && streamed.state === 'connected';
+  // Until the visibility RPC proves per-location topic coverage, keep the
+  // existing verification cadence even if a fanout stream connects.
   const intervals = {
     intervalMs: surface === 'map' ? 15_000 : 30_000,
     liveMinIntervalMs: surface === 'map' ? 3_000 : 30_000,
@@ -77,7 +113,6 @@ export function useGuardianLiveBusLocations(
   const result = useVerifiedGuardianData(fetchGuardianLiveBusLocations, surface, {
     sharedTopics: surface === 'map' ? sharedTopics : [],
     ...intervals,
-    ...(streamHealthy ? { intervalMs: 60_000, liveMinIntervalMs: 60_000 } : {}),
     jitterMs: surface === 'map' ? 1_000 : 5_000,
     recoveryJitterMs: surface === 'map' ? 5_000 : 0,
     maxRetryMs: surface === 'map' ? 15_000 : 120_000,
@@ -106,4 +141,3 @@ export function useGuardianLiveBusLocations(
       fanout && streamed.state === 'connected' ? 'connected' : result.connectionState,
   };
 }
-

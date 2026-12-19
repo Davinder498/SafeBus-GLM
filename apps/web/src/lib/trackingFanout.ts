@@ -122,10 +122,8 @@ export function mergeFanoutSnapshot(
   snapshot: FanoutSnapshot,
   now = Date.now(),
 ): GuardianStudentLiveBusLocation[] {
-  const busNumber = snapshot.busNumber.trim().toLocaleLowerCase();
-  if (!busNumber) return [...locations];
   return locations.map((location) => {
-    if (location.busNumber?.toLocaleLowerCase() !== busNumber) return location;
+    if (!location.trackingTopic || location.trackingTopic !== snapshot.topic) return location;
     const active = snapshot.tripStatus === 'active' || snapshot.tripStatus === 'paused';
     const locationState = active ? snapshot.locationState : 'inactive';
     const snapshotRecorded = parsedTime(snapshot.recordedAt);

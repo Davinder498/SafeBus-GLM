@@ -1,4 +1,5 @@
 import { validBusTrackingTopic } from '@/lib/sharedBusTracking';
+import { TRACKING_FANOUT_ENABLED } from '@/lib/trackingFanout';
 import { supabase, supabaseConfigError } from '@/lib/supabase';
 import type {
   GuardianBusAssignmentState,
@@ -23,6 +24,7 @@ export interface GuardianBusVisibilityRpcRow {
   student_grade: string | null;
   assignment_state: GuardianBusAssignmentState;
   bus_number: string | null;
+  tracking_topic?: unknown;
   license_plate: string | null;
   has_active_trip: boolean;
   location_state: GuardianLiveBusLocationState;
@@ -47,6 +49,7 @@ export function mapGuardianBusVisibilityRow(
     studentGrade: row.student_grade,
     assignmentState: row.assignment_state,
     busNumber: row.bus_number,
+    trackingTopic: validBusTrackingTopic(row.tracking_topic) ? row.tracking_topic : null,
     licensePlate: row.license_plate,
     hasActiveTrip: row.has_active_trip,
     locationState: row.location_state,
@@ -67,8 +70,26 @@ export function mapGuardianBusVisibilityRow(
 export async function fetchGuardianBusVisibility(
   signal?: AbortSignal,
 ): Promise<GuardianBusVisibility[]> {
-  const request = requireSupabase().rpc('get_guardian_bus_visibility_v2');
-  const { data, error } = await (signal ? request.abortSignal(signal) : request);
+  const client = requireSupabase();
+  // The generated type reflects the hosted v2 schema. V3 is a compatible
+  // superset, installed through a separately reviewed forward migration.
+  const query = async (
+    name: 'get_guardian_bus_visibility_v2' | 'get_guardian_bus_visibility_v3',
+  ) => {
+    const request = client.rpc(name as 'get_guardian_bus_visibility_v2');
+    return signal ? request.abortSignal(signal) : request;
+  };
+  let { data, error } = await query(
+    TRACKING_FANOUT_ENABLED ? 'get_guardian_bus_visibility_v3' : 'get_guardian_bus_visibility_v2',
+  );
+  // Only a genuinely missing function is compatible with the older schema.
+  if (
+    TRACKING_FANOUT_ENABLED &&
+    (error?.code === 'PGRST202' || error?.code === '42883') &&
+    error.message.includes('get_guardian_bus_visibility_v3')
+  ) {
+    ({ data, error } = await query('get_guardian_bus_visibility_v2'));
+  }
   if (error) {
     if (import.meta.env.DEV) console.error('Failed to load guardian bus visibility', error);
     throw new Error('We could not load your bus information. Please try again.');
