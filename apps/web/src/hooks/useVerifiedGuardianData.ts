@@ -11,6 +11,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 export interface GuardianRefreshPolicy {
   intervalMs?: number;
   jitterMs?: number;
+  recoveryJitterMs?: number;
   liveMinIntervalMs?: number;
   maxRetryMs?: number;
   throttleLocationOnly?: boolean;
@@ -27,6 +28,7 @@ export function useVerifiedGuardianData<T>(
   const {
     intervalMs = REFRESH_INTERVAL_MS,
     jitterMs = 0,
+    recoveryJitterMs = 0,
     liveMinIntervalMs = 0,
     maxRetryMs = intervalMs,
     throttleLocationOnly = false,
@@ -41,9 +43,9 @@ export function useVerifiedGuardianData<T>(
     lastRefreshedAt: string | null;
   }>({ userId, scope, state: { kind: 'loading' }, refreshing: false, lastRefreshedAt: null });
   const loadRef = useRef<(source?: 'live' | 'poll' | 'control') => void>(() => {});
-  const clearRef = useRef<() => void>(() => {});
+  const clearRef = useRef<(preserveRecovery?: boolean) => void>(() => {});
+  const recoverRef = useRef<() => void>(() => {});
   const refresh = useCallback(() => loadRef.current(), []);
-  const clear = useCallback(() => clearRef.current(), []);
   const invalidate = useCallback(
     (kind?: TrackingInvalidationKind) => {
       loadRef.current(throttleLocationOnly && kind !== 'location' ? 'control' : 'live');
@@ -56,11 +58,10 @@ export function useVerifiedGuardianData<T>(
       ? (selectTrackingTopics?.(snapshot.state.data) ?? policy.sharedTopics ?? [])
       : [];
   const sharedDisconnected = useCallback(() => {
-    clear();
-    // Losing the shared channel must not cancel the periodic verification loop.
-    // Revalidate immediately; hidden/offline guards still prevent network work.
-    loadRef.current('control');
-  }, [clear]);
+    clearRef.current(true);
+    // Clear stale data immediately and schedule one bounded recovery check.
+    recoverRef.current();
+  }, []);
   useSharedBusTracking(userId, topics, invalidate, sharedDisconnected);
   const legacyInvalidate = useCallback(
     (kind?: TrackingInvalidationKind) => {
@@ -75,7 +76,7 @@ export function useVerifiedGuardianData<T>(
   const connectionState = useTrackingInvalidations({
     topic: userId ? `safebus:guardian:${userId}` : null,
     onInvalidate: legacyInvalidate,
-    onDisconnected: clear,
+    onDisconnected: sharedDisconnected,
   });
 
   useEffect(() => {
@@ -86,6 +87,7 @@ export function useVerifiedGuardianData<T>(
     let failures = 0;
     const jitter = () => Math.floor(Math.random() * jitterMs);
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
     let request: { controller: AbortController; timeout: ReturnType<typeof setTimeout> } | null =
       null;
     setSnapshot({
@@ -96,9 +98,11 @@ export function useVerifiedGuardianData<T>(
       lastRefreshedAt: null,
     });
 
-    const cancel = () => {
+    const cancel = (preserveRecovery = false) => {
       if (pollTimer !== null) clearTimeout(pollTimer);
       pollTimer = null;
+      if (!preserveRecovery && recoveryTimer !== null) clearTimeout(recoveryTimer);
+      if (!preserveRecovery) recoveryTimer = null;
       if (liveTimer !== null) clearTimeout(liveTimer);
       liveTimer = null;
       const previous = request;
@@ -109,8 +113,8 @@ export function useVerifiedGuardianData<T>(
         previous.controller.abort();
       }
     };
-    const clearData = () => {
-      cancel();
+    const clearData = (preserveRecovery = false) => {
+      cancel(preserveRecovery);
       if (!disposed)
         setSnapshot((previous) => ({ ...previous, state: { kind: 'error' }, refreshing: false }));
     };
@@ -131,6 +135,8 @@ export function useVerifiedGuardianData<T>(
         clearData();
         return;
       }
+      if (recoveryTimer !== null) clearTimeout(recoveryTimer);
+      recoveryTimer = null;
       // Bound invalidation-driven home traffic even during continuous GPS input.
       // Keep one trailing check; later hints cannot push its deadline back.
       if (source === 'live' && Date.now() < liveEligibleAt) {
@@ -200,21 +206,31 @@ export function useVerifiedGuardianData<T>(
     };
     loadRef.current = load;
     clearRef.current = clearData;
+    recoverRef.current = () => {
+      if (disposed || recoveryTimer !== null) return;
+      const delay = Math.floor(Math.random() * recoveryJitterMs);
+      if (delay === 0) load('control');
+      else recoveryTimer = setTimeout(() => {
+        recoveryTimer = null;
+        load('control');
+      }, delay);
+    };
     load();
     const visibilityChanged = () => {
-      if (document.visibilityState === 'visible') load();
+      if (document.visibilityState === 'visible') recoverRef.current();
       else clearData();
     };
     document.addEventListener('visibilitychange', visibilityChanged);
     // Clear offline data even when realtime is unavailable.
-    window.addEventListener('offline', clearData);
-    const online = () => load();
+    const offline = () => clearData();
+    window.addEventListener('offline', offline);
+    const online = () => recoverRef.current();
     window.addEventListener('online', online);
     return () => {
       disposed = true;
       cancel();
       document.removeEventListener('visibilitychange', visibilityChanged);
-      window.removeEventListener('offline', clearData);
+      window.removeEventListener('offline', offline);
       window.removeEventListener('online', online);
     };
   }, [
@@ -223,6 +239,7 @@ export function useVerifiedGuardianData<T>(
     userId,
     intervalMs,
     jitterMs,
+    recoveryJitterMs,
     liveMinIntervalMs,
     maxRetryMs,
     throttleLocationOnly,

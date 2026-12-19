@@ -8,6 +8,7 @@ export function createFanoutDb({
   Client = pg.Client,
   onTopic,
   onReconnect,
+  onDisconnect,
   log = () => {},
   timers = { setTimeout, clearTimeout },
 } = {}) {
@@ -20,6 +21,7 @@ export function createFanoutDb({
   let lastNotifyAt = 0;
   let connectedOnce = false;
   let closed = false;
+  let listenerEpoch = 0;
 
   const authorize = async (topic, claims) => {
     const { rows } = await pool.query(
@@ -63,25 +65,46 @@ export function createFanoutDb({
         onTopic?.(message.payload);
     });
     client.on('error', () => {
+      if (listener !== client) return;
+      const wasListening = listening;
       listening = false;
-      if (listener === client) listener = null;
+      listener = null;
+      if (wasListening) {
+        listenerEpoch++;
+        onDisconnect?.();
+      }
       scheduleReconnect();
     });
     client.on('end', () => {
+      if (listener !== client) return;
+      const wasListening = listening;
       listening = false;
-      if (listener === client) listener = null;
+      listener = null;
+      if (wasListening) {
+        listenerEpoch++;
+        onDisconnect?.();
+      }
       scheduleReconnect();
     });
     try {
       await client.connect();
       await client.query('listen safebus_tracking');
+      if (closed || listener !== client) {
+        await client.end();
+        return;
+      }
+      listenerEpoch++;
       listening = true;
       attempts = 0;
       if (connectedOnce)
         Promise.resolve(onReconnect?.()).catch(() => log('fanout reconnect reconciliation failed'));
       connectedOnce = true;
     } catch {
-      listening = false;
+      if (listener === client) {
+        listening = false;
+        listener = null;
+        scheduleReconnect();
+      }
       try {
         await client.end();
       } catch {
@@ -119,6 +142,7 @@ export function createFanoutDb({
     close,
     health: () => ({
       listening,
+      listenerEpoch,
       lastNotifyAt: lastNotifyAt === 0 ? null : new Date(lastNotifyAt).toISOString(),
       listenerAttempts: attempts,
     }),
