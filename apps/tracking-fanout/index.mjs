@@ -4,7 +4,7 @@ import { createClient } from '@supabase/supabase-js';
 import pg from 'pg';
 import { createFanoutCore } from '../../services/tracking-fanout/core.mjs';
 import { createSupabaseClaimsVerifier } from '../../services/tracking-ingestion/direct-batch.mjs';
-import { fanoutConfig } from './config.mjs';
+import { fanoutConfig, renewalSweepIntervalMs } from './config.mjs';
 import { fanoutDatabaseRoleAllowed } from './database-role.mjs';
 import { createFanoutDb } from './db.mjs';
 import { createFanoutServer } from './server.mjs';
@@ -69,7 +69,9 @@ async function start() {
     });
     db.start();
     const address = await fanout.listen(config.port);
-    const sweep = setInterval(() => void core.sweepExpired(), Math.min(60000, config.coalesceMs));
+    // Renewal begins before the grant deadline, including at the minimum TTL.
+    const sweepInterval = renewalSweepIntervalMs(config.coalesceMs, config.revalidateMs);
+    const sweep = setInterval(() => void core.sweepExpired(), sweepInterval);
     if (typeof sweep.unref === 'function') sweep.unref();
     console.log(`Tracking fan-out listening on ${address.address}:${address.port}`);
     const stop = async () => {
