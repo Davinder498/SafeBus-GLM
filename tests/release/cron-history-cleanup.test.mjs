@@ -17,7 +17,9 @@ const sql = await fs.readFile(migrationPath, 'utf8');
 const config = JSON.parse(
   await fs.readFile('config/pending/cron-history-bounded-cleanup.json', 'utf8'),
 );
-const migrationSha = createHash('sha256').update(sql).digest('hex');
+// Git may check out the reviewed migration with CRLF on Windows. The protected
+// release hashes normalized SQL, so the test must compare the same bytes.
+const migrationSha = createHash('sha256').update(sql.replaceAll('\r', '')).digest('hex');
 const oldCommand = `
   set local statement_timeout = '8s';
   set local lock_timeout = '100ms';
