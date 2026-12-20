@@ -292,6 +292,217 @@ test('revocation removes the subscriber and reports a close reason', async () =>
   assert.equal(deliveries.length, 0, 'revoked viewers receive no later position');
 });
 
+test('sweeps renew viewers proactively and keep individual revocations isolated', async () => {
+  const clock = manualClock();
+  const delivered = [];
+  const checks = [];
+  let version = 1;
+  const core = createFanoutCore({
+    coalesceMs: 1000,
+    revalidateMs: 10000,
+    now: clock.now,
+    timers: clock.timers,
+    authorize: async (_topic, viewer) => {
+      checks.push(viewer.sub);
+      return viewer.sub === 'revoked' && checks.length > 2 ? null : {};
+    },
+    load: async () => ({ version }),
+    onDeliver: (viewer) => {
+      delivered.push(viewer.claims.sub);
+      return true;
+    },
+  });
+  await core.addSubscriber({ topic: TOPIC, claims: { ...claims, sub: 'revoked' } });
+  await core.addSubscriber({ topic: TOPIC, claims: { ...claims, sub: 'valid' } });
+  await clock.advance(5000);
+  await core.sweepExpired();
+  assert.deepEqual(checks, ['revoked', 'valid', 'revoked', 'valid']);
+  assert.equal(core.stats().subscribers, 1);
+  delivered.length = 0;
+  version++;
+  core.markDirty(TOPIC);
+  await clock.advance(1300);
+  assert.deepEqual(delivered, ['valid']);
+  core.close();
+});
+
+test('stalled reauthorization is bounded across overlapping sweeps and late results', async () => {
+  const clock = manualClock();
+  let hold = false;
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const core = createFanoutCore({
+    coalesceMs: 1000,
+    revalidateMs: 10000,
+    reauthorizationConcurrency: 1,
+    reauthorizationTimeoutMs: 1000,
+    now: clock.now,
+    timers: clock.timers,
+    authorize: async () => {
+      calls++;
+      if (hold) await gate;
+      return {};
+    },
+    load: async () => ({ version: 1 }),
+    onDeliver: () => true,
+  });
+  await core.addSubscriber({ topic: TOPIC, claims });
+  await core.addSubscriber({ topic: TOPIC_B, claims: { ...claims, sub: 'guardian-b' } });
+  hold = true;
+  await clock.advance(5000);
+  const first = core.sweepExpired();
+  assert.equal(core.sweepExpired(), first);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 3);
+  await clock.advance(1000);
+  await first;
+  assert.equal(calls, 3, 'a timed-out underlying call retains its slot');
+  assert.equal(core.stats().authTimeouts, 1);
+  assert.equal(core.stats().authSaturated, 1);
+  assert.equal(core.stats().subscribers, 1, 'saturation does not revoke a still-valid grant');
+  await clock.advance(4000);
+  await core.sweepExpired();
+  assert.equal(core.stats().subscribers, 0, 'the original grant deadline is never extended');
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(core.stats().subscribers, 0, 'late success cannot resurrect access');
+  core.close();
+});
+
+test('earliest expiry is renewed first with one lane', async () => {
+  const clock = manualClock();
+  const order = [];
+  const core = createFanoutCore({
+    coalesceMs: 1000,
+    revalidateMs: 10000,
+    reauthorizationConcurrency: 1,
+    now: clock.now,
+    timers: clock.timers,
+    authorize: async (_topic, viewer) => {
+      order.push(viewer.sub);
+      return {};
+    },
+    load: async () => ({ version: 1 }),
+    onDeliver: () => true,
+  });
+  await core.addSubscriber({ topic: TOPIC, claims: { ...claims, sub: 'later' } });
+  await core.addSubscriber({ topic: TOPIC_B, claims: { ...claims, sub: 'sooner', exp: 1009 } });
+  order.length = 0;
+  await clock.advance(5000);
+  await core.sweepExpired();
+  assert.deepEqual(order, ['sooner', 'later']);
+  core.close();
+});
+
+test('a flush-triggered revalidation shares the sweep check and cannot resurrect a removed viewer', async () => {
+  const clock = manualClock();
+  let hold = false;
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const core = createFanoutCore({
+    coalesceMs: 1000,
+    revalidateMs: 10000,
+    now: clock.now,
+    timers: clock.timers,
+    authorize: async () => {
+      calls++;
+      if (hold) await gate;
+      return {};
+    },
+    load: async () => ({ version: 1 }),
+    onDeliver: () => true,
+  });
+  const viewer = await core.addSubscriber({ topic: TOPIC, claims });
+  hold = true;
+  await clock.advance(5000);
+  const sweep = core.sweepExpired();
+  await new Promise((resolve) => setImmediate(resolve));
+  const explicit = core.revalidateTopic(TOPIC);
+  assert.equal(calls, 2, 'the viewer has one initial check and one shared renewal');
+  core.removeSubscriber(viewer.id);
+  await Promise.all([sweep, explicit]);
+  assert.equal(core.stats().subscribers, 0);
+  release();
+  core.close();
+});
+
+test('a saturated renewal preserves a cadence-bounded retry of the last position', async () => {
+  const clock = manualClock();
+  let hold = false;
+  let missOnce = false;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const deliveries = [];
+  const core = createFanoutCore({
+    coalesceMs: 1000,
+    revalidateMs: 10000,
+    reauthorizationConcurrency: 1,
+    now: clock.now,
+    timers: clock.timers,
+    authorize: async (topic) => {
+      if (hold && topic === TOPIC) await gate;
+      return {};
+    },
+    load: async (topic) => {
+      if (topic === TOPIC_B && missOnce) {
+        missOnce = false;
+        return null;
+      }
+      return { version: hold ? 2 : 1 };
+    },
+    onDeliver: (viewer, snapshot, kind) => {
+      deliveries.push([viewer.topic, snapshot.version, kind]);
+      return true;
+    },
+  });
+  await core.addSubscriber({ topic: TOPIC, claims });
+  await core.addSubscriber({ topic: TOPIC_B, claims: { ...claims, sub: 'guardian-b' } });
+  deliveries.length = 0;
+  hold = true;
+  missOnce = true;
+  const pending = core.revalidateTopic(TOPIC);
+  await new Promise((resolve) => setImmediate(resolve));
+  core.markDirty(TOPIC_B);
+  await clock.advance(1300);
+  assert.equal(core.stats().authSaturated, 1);
+  assert.deepEqual(deliveries, []);
+  release();
+  await pending;
+  await clock.advance(1300);
+  assert.deepEqual(deliveries, [[TOPIC_B, 2, 'update']]);
+  core.close();
+});
+
+test('two unavailable snapshots after successful renewal close the affected stream', async () => {
+  const clock = manualClock();
+  let available = true;
+  const closed = [];
+  const core = createFanoutCore({
+    coalesceMs: 1000,
+    now: clock.now,
+    timers: clock.timers,
+    authorize: async () => ({}),
+    load: async () => (available ? { version: 1 } : null),
+    onDeliver: () => true,
+    onRevoke: (_viewer, reason) => closed.push(reason),
+  });
+  await core.addSubscriber({ topic: TOPIC, claims });
+  available = false;
+  core.markDirty(TOPIC);
+  await clock.advance(1300);
+  assert.deepEqual(closed, ['tracking_unavailable']);
+  assert.equal(core.stats().subscribers, 0);
+  core.close();
+});
+
 test('backpressure drops stale updates then releases the viewer to polling', async () => {
   const { core, clock, closed, subscriber } = harness({ maxConsecutiveDrops: 2 });
   const slow = subscriber(TOPIC, { deliver: false });

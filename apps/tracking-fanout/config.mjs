@@ -5,6 +5,10 @@ const projects = new Map([
 
 const cadences = new Set([5000, 10000, 15000]);
 
+export function renewalSweepIntervalMs(coalesceMs, revalidateMs) {
+  return Math.min(coalesceMs, Math.max(1000, Math.floor(revalidateMs / 4)));
+}
+
 export function fanoutConfig(env) {
   const project = projects.get(env.SAFEBUS_FANOUT_TARGET ?? 'recovery');
   const url = env.SAFEBUS_FANOUT_SUPABASE_URL;
