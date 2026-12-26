@@ -48,8 +48,9 @@ function serviceConnection(env) {
   return { origin: url.origin, key };
 }
 
-// An instantaneous project-size signal, not the provider's billing-cycle average.
-// Use decimal MB conservatively and keep database errors and raw payloads private.
+// Compare this database alone to the included Pro disk budget. WAL, other
+// databases and system files also use disk; this is not total utilization.
+const PRO_INCLUDED_BYTES = 8_000_000_000;
 export async function databaseQuotaSignal({ env = process.env, fetchImpl = fetch } = {}) {
   try {
     const { origin, key } = serviceConnection(env);
@@ -69,8 +70,8 @@ export async function databaseQuotaSignal({ env = process.env, fetchImpl = fetch
     if (response.status !== 200) throw new Error('APP_MONITOR_QUERY');
     const bytes = await response.json();
     if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error('APP_MONITOR_QUERY');
-    if (bytes >= 425_000_000) return { check: 'database_quota_85', result: 'fail' };
-    if (bytes >= 350_000_000) return { check: 'database_quota_70', result: 'fail' };
+    if (bytes >= (PRO_INCLUDED_BYTES * 85) / 100) return { check: 'database_quota_85', result: 'fail' };
+    if (bytes >= (PRO_INCLUDED_BYTES * 70) / 100) return { check: 'database_quota_70', result: 'fail' };
     return { check: 'database_quota', result: 'pass' };
   } catch {
     return { check: 'database_quota_unavailable', result: 'fail' };

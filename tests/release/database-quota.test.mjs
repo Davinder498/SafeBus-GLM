@@ -42,11 +42,14 @@ test('quota release is invoker-only, reversible and callable only by the server'
 
 test('exact 70% and 85% quota thresholds, provider restrictions and malformed observations', async () => {
   for (const [data, status, check] of [
-    [349999999, 200, 'database_quota'],
-    [350000000, 200, 'database_quota_70'],
-    [424999999, 200, 'database_quota_70'],
-    [425000000, 200, 'database_quota_85'],
-    [1727569920, 200, 'database_quota_85'],
+    [350_000_000, 200, 'database_quota'],
+    [425_000_000, 200, 'database_quota'],
+    [1_789_490_867, 200, 'database_quota'],
+    [5_599_999_999, 200, 'database_quota'],
+    [5_600_000_000, 200, 'database_quota_70'],
+    [6_799_999_999, 200, 'database_quota_70'],
+    [6_800_000_000, 200, 'database_quota_85'],
+    [8_000_000_000, 200, 'database_quota_85'],
     ['secret', 402, 'database_restricted'],
     [null, 200, 'database_quota_unavailable'],
     ['1', 200, 'database_quota_unavailable'],
@@ -80,6 +83,7 @@ test('exact 70% and 85% quota thresholds, provider restrictions and malformed ob
 test('only published production with explicit activation alerts via the fixed operations channel', async () => {
   const seen = [];
   const logs = [];
+  const bodies = [];
   let probes = 0;
   const run = (context, quotaEnabled, quotaSignal) =>
     runScheduledHealth({
@@ -102,6 +106,7 @@ test('only published production with explicit activation alerts via the fixed op
           },
           fetchImpl: async (_, options) => {
             seen.push(JSON.parse(options.body).subject);
+            bodies.push(JSON.parse(options.body).text);
             return Response.json({ id: 'accepted' });
           },
         }),
@@ -126,5 +131,8 @@ test('only published production with explicit activation alerts via the fixed op
   assert.match(seen[1], /85%/);
   assert.match(seen[2], /restricted/);
   assert.match(seen[3], /unavailable/);
+  assert.match(bodies[0], /5\.6 GB.*8 GB Pro/);
+  assert.match(bodies[1], /6\.8 GB.*8 GB Pro/);
+  assert.doesNotMatch(bodies.join(' '), /Free quota|350 MB|425 MB/);
   assert.doesNotMatch(logs.join(' '), /private-detail|synthetic/);
 });

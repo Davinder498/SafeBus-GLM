@@ -1,6 +1,6 @@
 # BusSafe quota incident — December 26, 2026
 
-**Restricted, not a completed recovery.** Keep existing identity, accounts, billing and data.
+**Quota block lifted; maintenance still pending.** Keep existing identity, accounts, billing and data.
 No charge, external delivery, destructive work or unconditional failover. No GPS history rollout here.
 
 ## Hosted observations (read-only)
@@ -18,7 +18,10 @@ No charge, external delivery, destructive work or unconditional failover. No GPS
 - Current database and scheduler footprints are not the organization's billed
   usage average or disk free space. The relation is provider-owned. The current
   role reported maintenance privilege; this does **not** confirm rewrite support.
-  The operating target is below 350,000,000 bytes. No reset date is inferred.
+- After the Pro upgrade, web and Android settings returned HTTP 200 and the
+  private-schema preflight returned the expected 406. The public heartbeat
+  passed. This does not verify a signed-in journey, physical reclamation or a
+  completed backup. Do not rewrite scheduler history just to meet a Free limit.
 
 ## Recovery sequence
 
@@ -62,8 +65,11 @@ No charge, external delivery, destructive work or unconditional failover. No GPS
    enable `SAFEBUS_DATABASE_QUOTA_MONITOR_ENABLED=true` in production Netlify
    Functions only. Verify the scheduled production health logs show the named
    quota signal and existing approved alert channel is available. A 402 signals
-   a restriction, not necessarily size. Local thresholds are 350 MB and 425 MB
-   against 500 MB; they do not report billing. If rolling back, deactivate the
+   a restriction, not necessarily size. Use 5.6 GB and 6.8 GB (70% and 85% of
+   the [included Pro disk budget](https://supabase.com/docs/guides/platform/database-size)).
+   The probe measures one database, excluding WAL and other disk consumers.
+   Monitor total usage in Supabase separately; review these thresholds if the
+   subscription changes. If rolling back, deactivate the
    quota flag before restoring its function. No provider test messages.
 
 ## Fallback and relaunch
