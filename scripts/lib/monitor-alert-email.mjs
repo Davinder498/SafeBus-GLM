@@ -2,12 +2,12 @@ const RECIPIENT = 'info@safebus.kids';
 const WINDOW_MS = 6 * 60 * 60 * 1_000;
 const DETAILS = {
   database_quota_70: {
-    subject: 'SafeBus alert: database allocation reached 70%',
-    text: 'The database reached 350 MB. Check Supabase usage, scheduler history and cleanup progress before the Free quota is exhausted. This is a project measurement, not a billing-cycle average.',
+    subject: 'SafeBus alert: database reached 70% of Pro disk budget',
+    text: 'The database alone reached 5.6 GB of the included 8 GB Pro disk budget. Check total disk usage, WAL and scheduler history in Supabase. Actual disk usage can be higher.',
   },
   database_quota_85: {
-    subject: 'SafeBus alert: database allocation reached 85%',
-    text: 'The database reached 425 MB. Review disk headroom and scheduler history now. Do not truncate records or change billing. Follow the reviewed storage recovery procedure.',
+    subject: 'SafeBus alert: database reached 85% of Pro disk budget',
+    text: 'The database alone reached 6.8 GB of the included 8 GB Pro disk budget. Check total disk usage, WAL and cleanup progress now. Do not truncate records or change billing. Follow the reviewed storage recovery procedure.',
   },
   database_restricted: {
     subject: 'SafeBus alert: Supabase service restricted',
