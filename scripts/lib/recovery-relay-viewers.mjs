@@ -291,9 +291,79 @@ export function retryableViewerStatus(status) {
   return status === 429 || status === 503;
 }
 
-export function viewerRetryDelayMs(attempt, random = Math.random) {
+export function viewerRetryDelayMs(
+  attempt,
+  random = Math.random,
+  retryAfter = null,
+  now = Date.now(),
+) {
   if (!Number.isInteger(attempt) || attempt < 1) throw new Error('RELAY_VIEWER_RETRY_ATTEMPT');
-  return Math.min(2_000, 250 * 2 ** (attempt - 1)) + Math.floor(random() * 250);
+  let serverDelay = 0;
+  if (typeof retryAfter === 'string') {
+    const value = retryAfter.trim();
+    if (/^\d+$/.test(value)) serverDelay = Number(value) * 1_000;
+    else {
+      const retryAt = Date.parse(value);
+      if (Number.isFinite(retryAt)) serverDelay = Math.max(0, retryAt - now);
+    }
+  }
+  // Do not retry earlier than the server requests. An excessive hint terminates
+  // this bounded test rather than waiting indefinitely or ignoring the hint.
+  if (serverDelay > 30_000) return null;
+  return (
+    Math.max(serverDelay, Math.min(2_000, 250 * 2 ** (attempt - 1))) +
+    Math.floor(random() * 250)
+  );
+}
+
+export async function connectRelayViewer(
+  request,
+  {
+    signal,
+    wait,
+    random = Math.random,
+    onStatus = () => {},
+    onRetry = () => {},
+    timeoutMs = 30_000,
+  } = {},
+) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
+    throw new Error('RELAY_VIEWER_CONNECT_TIMEOUT_INVALID');
+  const transientNetworkCodes = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT']);
+  const deadline = new AbortController();
+  const connectSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+  const timer = setTimeout(() => deadline.abort(Error('RELAY_VIEWER_CONNECT_TIMEOUT')), timeoutMs);
+  try {
+    for (let attempt = 1; ; attempt++) {
+      let response;
+      try {
+        response = await request(connectSignal);
+      } catch (error) {
+        if (connectSignal.aborted || attempt >= 3 || !transientNetworkCodes.has(error?.cause?.code))
+          throw error;
+        onRetry({ status: 'network', attempt });
+        await wait(viewerRetryDelayMs(attempt, random), connectSignal);
+        continue;
+      }
+      onStatus(response.status);
+      if (response.ok && response.body) return response;
+      const retryDelay =
+        retryableViewerStatus(response.status) && attempt < 3
+          ? viewerRetryDelayMs(attempt, random, response.headers.get('retry-after'))
+          : null;
+      if (retryDelay === null || connectSignal.aborted) {
+        await response.body?.cancel().catch(() => {});
+        const error = Error('RELAY_VIEWER_HTTP');
+        error.status = response.status;
+        throw error;
+      }
+      await response.body?.cancel().catch(() => {});
+      onRetry({ status: response.status, attempt });
+      await wait(retryDelay, connectSignal);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function delayPercentiles(values) {

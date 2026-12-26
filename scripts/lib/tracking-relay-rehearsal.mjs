@@ -1,3 +1,4 @@
+import { connectRelayViewer } from './recovery-relay-viewers.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFanoutCore } from '../../services/tracking-fanout/core.mjs';
 import { createFanoutServer } from '../../apps/tracking-fanout/server.mjs';
@@ -42,17 +43,21 @@ async function waitFor(predicate, timeoutMs = 8000, label = 'condition') {
 }
 
 async function connectViewer({ base, topic, token, signal, onSnapshot, onFallback, onState }) {
-  const response = await fetch(
-    `${base}/tracking/live?topics=${encodeURIComponent(topic)}&since=0`,
+  const response = await connectRelayViewer(
+    (connectSignal) => fetch(
+      `${base}/tracking/live?topics=${encodeURIComponent(topic)}&since=0`,
+      {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+        redirect: 'error',
+        signal: connectSignal,
+      },
+    ),
     {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
       signal,
+      timeoutMs: 5000,
+      wait: (ms, waitSignal) => delay(ms, undefined, { signal: waitSignal }),
     },
   );
-  if (!response.ok || !response.body) {
-    onState('unavailable');
-    return;
-  }
   onState('connected');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -174,6 +179,8 @@ export async function runTrackingRelayRehearsal({ buses = 10, viewersPerBus = 5 
   const base = `http://127.0.0.1:${address.port}`;
   const viewers = [];
   const controllers = [];
+  const readers = [];
+  let connectionFailure;
   const startedAt = Date.now();
   try {
     for (let bus = 0; bus < buses; bus += 1) {
@@ -182,7 +189,7 @@ export async function runTrackingRelayRehearsal({ buses = 10, viewersPerBus = 5 
         const controller = new AbortController();
         controllers.push(controller);
         viewers.push(entry);
-        void connectViewer({
+        const reader = connectViewer({
           base,
           topic: topics[bus],
           token: `viewer-${bus * viewersPerBus + viewer}`,
@@ -190,11 +197,17 @@ export async function runTrackingRelayRehearsal({ buses = 10, viewersPerBus = 5 
           onSnapshot: (snapshot) => entry.events.push(snapshot),
           onState: (state) => entry.states.push(state),
           onFallback: (reason) => entry.fallbacks.push(reason),
+        }).catch((error) => {
+          if (!controller.signal.aborted) connectionFailure ??= error;
         });
+        readers.push(reader);
       }
     }
     await waitFor(
-      () => viewers.every((entry) => entry.events.some((event) => event.version === 1)),
+      () => {
+        if (connectionFailure) throw connectionFailure;
+        return viewers.every((entry) => entry.events.some((event) => event.version === 1));
+      },
       5000,
       'initial viewer snapshots',
     );
@@ -279,7 +292,7 @@ export async function runTrackingRelayRehearsal({ buses = 10, viewersPerBus = 5 
     };
   } finally {
     for (const controller of controllers) controller.abort();
-    await delay(50);
+    await Promise.all(readers);
     core.close();
     await server.close();
     await receiver.close();

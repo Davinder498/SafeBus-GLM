@@ -22,6 +22,8 @@ on:
             tracking_history,
             tracking_history_worker_timeout,
             cron_history_storage,
+            cron_history_retention,
+            database_quota_probe,
             tracking_batch,
             shared_bus_feed,
             independent_shared_tracking,

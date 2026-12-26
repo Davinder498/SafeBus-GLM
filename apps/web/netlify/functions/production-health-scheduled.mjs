@@ -2,6 +2,7 @@ import { runProductionHealth } from '../../../../scripts/lib/production-health.m
 import { recordMonitorHeartbeat } from '../lib/monitor-heartbeat.mjs';
 import { sendMonitorAlerts } from '../../../../scripts/lib/monitor-alert-email.mjs';
 import {
+  databaseQuotaSignal,
   runApplicationSignals,
   validApplicationChecks,
 } from '../../../../scripts/lib/production-application-signals.mjs';
@@ -12,6 +13,8 @@ export async function runScheduledHealth({
   heartbeat = recordMonitorHeartbeat,
   notify = sendMonitorAlerts,
   applicationSignals = runApplicationSignals,
+  quotaEnabled = process.env.SAFEBUS_DATABASE_QUOTA_MONITOR_ENABLED === 'true',
+  quotaSignal = databaseQuotaSignal,
   applicationEnabled = process.env.SAFEBUS_APPLICATION_MONITOR_ENABLED === 'true',
   // Observe mode records a redacted aggregate result but cannot send new
   // application alerts or change existing public health outcomes.
@@ -32,6 +35,7 @@ export async function runScheduledHealth({
   const observations = await Promise.allSettled([
     health({ origin: 'https://safebus.kids', retries: 0, timeoutMs: 6_000 }),
     ...(runApplication ? [applicationSignals()] : []),
+    ...(quotaEnabled ? [quotaSignal()] : []),
   ]);
   const publicHealthy = observations[0].status === 'fulfilled' &&
     observations[0].value?.result === 'healthy';
@@ -66,6 +70,18 @@ export async function runScheduledHealth({
       }));
     } else {
       codes.push(...applicationChecks);
+    }
+  }
+  if (quotaEnabled) {
+    const observation = observations.at(-1);
+    const signal = observation.status === 'fulfilled' ? observation.value : null;
+    if (signal?.check === 'database_quota' && signal.result === 'pass') {
+      codes.push({ check: 'database_quota', result: 'pass' });
+    } else {
+      const allowed = ['database_quota_70', 'database_quota_85', 'database_restricted'];
+      const check = signal?.result === 'fail' && allowed.includes(signal.check)
+        ? signal.check : 'database_quota_unavailable';
+      codes.push({ check, result: 'fail' });
     }
   }
   let failed = codes.some((check) => check.result === 'fail');
