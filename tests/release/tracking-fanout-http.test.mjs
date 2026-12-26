@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFanoutCore } from '../../services/tracking-fanout/core.mjs';
 import { createFanoutServer } from '../../apps/tracking-fanout/server.mjs';
-import { createRelayClaimsVerifier } from '../../scripts/lib/recovery-relay-viewers.mjs';
+import {
+  createRelayClaimsVerifier,
+  connectRelayViewer,
+} from '../../scripts/lib/recovery-relay-viewers.mjs';
 
 const TOPIC = `safebus:bus:${'c'.repeat(64)}`;
 const claims = { sub: 'guardian-a', role: 'authenticated', exp: 9999999999 };
@@ -56,30 +59,117 @@ async function readEvents(response, count, timeoutMs = 3000) {
   let buffer = '';
   const events = [];
   const deadline = Date.now() + timeoutMs;
-  while (events.length < count && Date.now() < deadline) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let boundary = buffer.indexOf('\n\n');
-    while (boundary !== -1) {
-      const raw = buffer.slice(0, boundary);
-      buffer = buffer.slice(boundary + 2);
-      boundary = buffer.indexOf('\n\n');
-      const event = raw
-        .split('\n')
-        .find((line) => line.startsWith('event: '))
-        ?.slice(7);
-      const data = raw
-        .split('\n')
-        .filter((line) => line.startsWith('data: '))
-        .map((line) => line.slice(6))
-        .join('\n');
-      if (event && data) events.push({ event, data: JSON.parse(data) });
+  let timer;
+  try {
+    while (events.length < count && Date.now() < deadline) {
+      const { done, value } = await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('EVENT_READ_TIMEOUT')), deadline - Date.now());
+        }),
+      ]).finally(() => clearTimeout(timer));
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const raw = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf('\n\n');
+        const event = raw
+          .split('\n')
+          .find((line) => line.startsWith('event: '))
+          ?.slice(7);
+        const data = raw
+          .split('\n')
+          .filter((line) => line.startsWith('data: '))
+          .map((line) => line.slice(6))
+          .join('\n');
+        if (event && data) events.push({ event, data: JSON.parse(data) });
+      }
     }
+    return events;
+  } finally {
+    await reader.cancel();
   }
-  await reader.cancel();
-  return events;
 }
+
+test('synthetic event reader stops when a stream stops delivering', async () => {
+  const response = new Response(new ReadableStream({ start() {} }));
+  await assert.rejects(readEvents(response, 1, 50), /EVENT_READ_TIMEOUT/);
+});
+
+test('500 synthetic viewer streams reconcile through transient authorization failures', { timeout: 45000 }, async (t) => {
+  const topics = Array.from(
+    { length: 10 },
+    (_, index) => `safebus:bus:${index.toString(16).padStart(64, '0')}`,
+  );
+  let version = 1;
+  const failedOnce = new Set();
+  const authorize = async (_topic, viewer) => {
+    if (viewer.sub === 'unlinked') return null;
+    if (viewer.sub.startsWith('transient-') && !failedOnce.has(viewer.sub)) {
+      failedOnce.add(viewer.sub);
+      throw Error('synthetic connection error');
+    }
+    return { busNumber: 'synthetic' };
+  };
+  const core = createFanoutCore({
+    coalesceMs: 1000,
+    authorize,
+    load: async (topic) => ({
+      topic,
+      version,
+      sequence: version,
+      latitude: 52 + version / 100,
+      longitude: -113 - version / 100,
+    }),
+    onDeliver: () => true,
+  });
+  const server = createFanoutServer({
+    core,
+    authorize,
+    verify: async (token) => ({ ...claims, sub: token }),
+    maxConnections: 550,
+  });
+  t.after(async () => {
+    core.close();
+    await server.close();
+  });
+  const { port } = await server.listen(0);
+  const request = (topic, token) => fetch(
+    `http://127.0.0.1:${port}/tracking/live?topics=${topic}`,
+    { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(40000) },
+  );
+  const unlinked = await request(topics[0], 'unlinked');
+  assert.equal(unlinked.status, 403);
+  await unlinked.body?.cancel();
+  const retries = [];
+  const viewers = await Promise.all(Array.from({ length: 500 }, async (_, index) => {
+    const topic = topics[index % topics.length];
+    const token = index < 20 ? `transient-${index}` : `guardian-${index}`;
+    const response = await connectRelayViewer(() => request(topic, token), {
+      random: Math.random,
+      wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+      onRetry: (retry) => retries.push(retry),
+    });
+    assert.equal(response.status, 200);
+    return { topic, events: readEvents(response, 2, 20000) };
+  }));
+  assert.equal(retries.filter((retry) => retry.status === 503).length, 20);
+  assert.equal(core.stats().subscribers, 500);
+  version = 2;
+  for (const topic of topics) core.markDirty(topic);
+  for (const viewer of viewers) {
+    const events = await viewer.events;
+    assert.equal(events.length, 2);
+    assert.equal(events[1].data.topic, viewer.topic);
+    assert.equal(events[1].data.sequence, 2);
+    assert.equal(events[1].data.latitude, 52.02);
+    assert.equal(events[1].data.longitude, -113.02);
+  }
+  assert.equal(server.diagnostics().authorizationDenied, 1);
+  assert.equal(server.diagnostics().authorizationErrors, 20);
+});
 
 test('listener readiness gates setup and changed listener epochs reject in-flight requests', async (t) => {
   const state = { listening: false, listenerEpoch: 0 };

@@ -1,6 +1,22 @@
 const RECIPIENT = 'info@safebus.kids';
 const WINDOW_MS = 6 * 60 * 60 * 1_000;
 const DETAILS = {
+  database_quota_70: {
+    subject: 'SafeBus alert: database allocation reached 70%',
+    text: 'The database reached 350 MB. Check Supabase usage, scheduler history and cleanup progress before the Free quota is exhausted. This is a project measurement, not a billing-cycle average.',
+  },
+  database_quota_85: {
+    subject: 'SafeBus alert: database allocation reached 85%',
+    text: 'The database reached 425 MB. Review disk headroom and scheduler history now. Do not truncate records or change billing. Follow the reviewed storage recovery procedure.',
+  },
+  database_restricted: {
+    subject: 'SafeBus alert: Supabase service restricted',
+    text: 'The provider returned HTTP 402. Check organization usage and the dashboard restriction notice. This does not identify which quota was exceeded.',
+  },
+  database_quota_unavailable: {
+    subject: 'SafeBus alert: database allocation check unavailable',
+    text: 'No verified database allocation signal was available. Check the protected quota probe, service configuration and Supabase health.',
+  },
   app_database: {
     subject: 'SafeBus alert: production database check failed',
     text: 'The read-only aggregate production database probe did not return a verified response. This is an operations signal, not proof that every user is offline. Review Supabase project health and the application-monitor runbook.',

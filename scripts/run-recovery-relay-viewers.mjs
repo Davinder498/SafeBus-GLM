@@ -53,8 +53,7 @@ import {
   withRecoveryRelayFallbackApi,
   relaySnapshotFromRow,
   relayViewerMismatches,
-  retryableViewerStatus,
-  viewerRetryDelayMs,
+  connectRelayViewer,
   delayPercentiles,
 } from './lib/recovery-relay-viewers.mjs';
 
@@ -315,29 +314,26 @@ async function stopRelay(current) {
 }
 
 async function connectViewerResponse(entry, signal) {
-  for (let attempt = 1; ; attempt++) {
-    const response = await fetch(
+  return connectRelayViewer(
+    (requestSignal) => fetch(
       `http://127.0.0.1:${relay.port}/tracking/live?topics=${encodeURIComponent(entry.topic)}&since=0`,
       {
         headers: { Authorization: `Bearer ${entry.token}`, Accept: 'text/event-stream' },
-        signal,
+        signal: requestSignal,
       },
-    );
-    const status = response.status;
-    (evidence.viewerHttpStatuses ??= {})[status] = (evidence.viewerHttpStatuses[status] ?? 0) + 1;
-    if (!response.ok || !response.body) {
-      if (retryableViewerStatus(status) && attempt < 3 && !stop.signal.aborted) {
-        await response.body?.cancel().catch(() => {});
-        (evidence.viewerRetries ??= []).push({ status, attempt });
-        await delay(viewerRetryDelayMs(attempt), undefined, { signal: stop.signal });
-        continue;
-      }
-      const error = Error('RELAY_VIEWER_HTTP');
-      error.status = status;
-      throw error;
-    }
-    return response;
-  }
+    ),
+    {
+      signal: AbortSignal.any([signal, stop.signal]),
+      wait: (milliseconds, waitSignal) => delay(milliseconds, undefined, { signal: waitSignal }),
+      onStatus(status) {
+        (evidence.viewerHttpStatuses ??= {})[status] =
+          (evidence.viewerHttpStatuses[status] ?? 0) + 1;
+      },
+      onRetry(retry) {
+        (evidence.viewerRetries ??= []).push(retry);
+      },
+    },
+  );
 }
 
 async function connectViewer(entry) {

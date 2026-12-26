@@ -1,0 +1,69 @@
+{
+  "projectId": "ckrkfylsyihwouvesypm",
+  "migration": "supabase/migrations/pending/20261226214233_cron_history_retention.sql",
+  "migrationSha256": "24a030108f978f1020c02c08268fbfbfb8de27ef1cadae2040acb257d5ab999f",
+  "retentionHours": {
+    "tracking": 48,
+    "pushDispatcher": 168
+  },
+  "batchRows": 500,
+  "scheduleBefore": "2 seconds",
+  "scheduleAfter": "2 seconds",
+  "function": "safebus_private.prune_tracking_worker_history()",
+  "job": "safebus-tracking-invalidation-history",
+  "rehearseRestore": true,
+  "functions": [
+    {
+      "signature": "safebus_private.prune_tracking_worker_history()",
+      "owner": "postgres",
+      "acl": ["postgres=X/postgres"],
+      "before": {
+        "md5": "1c8b68d575945525472e1f2e1581b8cd"
+      },
+      "after": {
+        "md5": "b7f045d10105b71ba0f5cbd91c1eb0e7"
+      }
+    }
+  ],
+  "policies": [],
+  "defaults": [],
+  "repairs": [],
+  "jobs": [
+    {
+      "name": "safebus-tracking-invalidation-history",
+      "before": {
+        "name": "safebus-tracking-invalidation-history",
+        "schedule": "2 seconds",
+        "active": true,
+        "command_md5": "acfa0dd28c7ca1c5115ca57e80c8ec53"
+      },
+      "after": {
+        "name": "safebus-tracking-invalidation-history",
+        "schedule": "2 seconds",
+        "active": true,
+        "command_md5": "acfa0dd28c7ca1c5115ca57e80c8ec53"
+      }
+    },
+    {
+      "name": "safebus-expire-tracking-positions",
+      "before": {
+        "name": "safebus-expire-tracking-positions",
+        "schedule": "* * * * *",
+        "active": true,
+        "command_md5": "5ed244345ac5d75ce173d0d5134f383b"
+      },
+      "after": {
+        "name": "safebus-expire-tracking-positions",
+        "schedule": "* * * * *",
+        "active": true,
+        "command_md5": "5ed244345ac5d75ce173d0d5134f383b"
+      }
+    }
+  ],
+  "notes": [
+    "Deletes completed expiry and tracking job runs older than 48 hours and push job runs older than seven days.",
+    "Only succeeded or failed rows of explicitly named current-catalog jobs are eligible; running, unrelated and orphaned job records are preserved. Expiry job identity is checked on every sweep.",
+    "A 500-row cursor advances over all run IDs; the cron schedule and command remain unchanged.",
+    "Does not perform physical compaction; retained recovery and a separate reviewed maintenance action are required."
+  ]
+}

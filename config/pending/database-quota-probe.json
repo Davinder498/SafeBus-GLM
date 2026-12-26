@@ -1,0 +1,25 @@
+{
+  "projectId": "ckrkfylsyihwouvesypm",
+  "migration": "supabase/migrations/pending/20261226220000_database_quota_probe.sql",
+  "migrationSha256": "14c5378088d458221e165ea2fc414d39e1ba34173c56a3dda445514a8de00e71",
+  "rehearseRestore": true,
+  "functions": [
+    {
+      "signature": "public.safebus_database_bytes()",
+      "owner": "postgres",
+      "acl": [
+        "postgres=X/postgres",
+        "service_role=X/postgres"
+      ],
+      "before": {
+        "md5": null
+      },
+      "after": {
+        "md5": "5b3fc16dd91983b526bb633ef163514f"
+      }
+    }
+  ],
+  "policies": [],
+  "defaults": [],
+  "repairs": []
+}

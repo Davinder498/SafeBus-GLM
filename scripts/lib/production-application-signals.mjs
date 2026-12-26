@@ -1,7 +1,7 @@
 // Production-only, aggregate-only operations probes. No identifiers, coordinates,
 // response bodies, arbitrary errors or credentials enter logs or notifications.
-// The service API key stays only in Netlify Functions and is used for HEAD counts.
-// Service credentials bypass RLS, so use only fixed HEAD aggregates; no rows are read.
+// Service credentials stay in Netlify Functions. Only fixed HEAD counts and the
+// service-only database byte counter are permitted; no application rows are fetched.
 export const APPLICATION_SIGNAL_NAMES = [
   'app_database',
   'app_gps_freshness',
@@ -46,6 +46,35 @@ function serviceConnection(env) {
     throw new Error('APP_MONITOR_CONFIGURATION');
   }
   return { origin: url.origin, key };
+}
+
+// An instantaneous project-size signal, not the provider's billing-cycle average.
+// Use decimal MB conservatively and keep database errors and raw payloads private.
+export async function databaseQuotaSignal({ env = process.env, fetchImpl = fetch } = {}) {
+  try {
+    const { origin, key } = serviceConnection(env);
+    if (origin !== 'https://ckrkfylsyihwouvesypm.supabase.co') throw new Error('APP_MONITOR_CONFIGURATION');
+    const response = await fetchImpl(origin + '/rest/v1/rpc/safebus_database_bytes', {
+      method: 'GET',
+      headers: {
+        apikey: key,
+        accept: 'application/json',
+        ...(key.startsWith('eyJ') ? { authorization: 'Bearer ' + key } : {}),
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5500),
+    });
+    if (response.status === 402)
+      return { check: 'database_restricted', result: 'fail' };
+    if (response.status !== 200) throw new Error('APP_MONITOR_QUERY');
+    const bytes = await response.json();
+    if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error('APP_MONITOR_QUERY');
+    if (bytes >= 425_000_000) return { check: 'database_quota_85', result: 'fail' };
+    if (bytes >= 350_000_000) return { check: 'database_quota_70', result: 'fail' };
+    return { check: 'database_quota', result: 'pass' };
+  } catch {
+    return { check: 'database_quota_unavailable', result: 'fail' };
+  }
 }
 
 // Fixed queries only. All responses are ignored except the HTTP status and

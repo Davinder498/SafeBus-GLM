@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   RELAY_VIEWERS_PLAN,
   relayViewerPlan,
@@ -17,6 +19,7 @@ import {
   relayViewerMismatches,
   retryableViewerStatus,
   viewerRetryDelayMs,
+  connectRelayViewer,
   delayPercentiles,
 } from '../../scripts/lib/recovery-relay-viewers.mjs';
 import {
@@ -62,7 +65,93 @@ test('viewer reconnects retry only transient statuses with bounded jitter', () =
   assert.equal(viewerRetryDelayMs(1, () => 0), 250);
   assert.equal(viewerRetryDelayMs(2, () => 0), 500);
   assert.equal(viewerRetryDelayMs(10, () => 0), 2_000);
+  assert.equal(viewerRetryDelayMs(1, () => 0, '5'), 5_000);
+  assert.equal(viewerRetryDelayMs(1, () => 0.4, '5'), 5_100);
+  assert.equal(viewerRetryDelayMs(1, () => 0, '60'), null);
+  assert.equal(viewerRetryDelayMs(1, () => 0, 'bad'), 250);
+  assert.equal(viewerRetryDelayMs(1, () => 0, 'Thu, 01 Jan 1970 00:00:05 GMT', 0), 5_000);
   assert.throws(() => viewerRetryDelayMs(0), /RELAY_VIEWER_RETRY_ATTEMPT/);
+});
+
+test('viewer connections retry bounded transient failures but never denial or long server hints', async () => {
+  const waits = [];
+  const retries = [];
+  let attempts = 0;
+  const options = {
+    wait: async (milliseconds) => waits.push(milliseconds),
+    random: () => 0,
+    onRetry: (retry) => retries.push(retry),
+  };
+  const result = await connectRelayViewer(async () => {
+    attempts++;
+    if (attempts === 1) throw Object.assign(Error('network'), { cause: { code: 'ECONNREFUSED' } });
+    if (attempts === 2) return new Response('', { status: 503, headers: { 'Retry-After': '5' } });
+    return new Response('ready');
+  }, options);
+  assert.equal(result.status, 200);
+  assert.equal(attempts, 3);
+  assert.deepEqual(waits, [250, 5000]);
+  assert.deepEqual(retries, [{ status: 'network', attempt: 1 }, { status: 503, attempt: 2 }]);
+  for (const response of [
+    new Response('', { status: 403 }),
+    new Response('', { status: 503, headers: { 'Retry-After': '60' } }),
+  ]) {
+    let count = 0;
+    await assert.rejects(connectRelayViewer(async () => { count++; return response; }, options),
+      (error) => error.message === 'RELAY_VIEWER_HTTP' && error.status === response.status);
+    assert.equal(count, 1);
+  }
+  let count = 0;
+  await assert.rejects(connectRelayViewer(async () => {
+    count++;
+    throw Object.assign(Error('network'), { cause: { code: 'ECONNRESET' } });
+  }, options), /network/);
+  assert.equal(count, 3);
+  const cancelled = new AbortController();
+  cancelled.abort();
+  count = 0;
+  await assert.rejects(connectRelayViewer(async () => {
+    count++;
+    throw Object.assign(Error('network'), { cause: { code: 'ECONNRESET' } });
+  }, { ...options, signal: cancelled.signal }), /network/);
+  assert.equal(count, 1);
+});
+
+test('viewer connection deadline bounds stalled headers and retry waits without closing established streams', async (t) => {
+  const server = createServer((request, response) => {
+    if (request.url === '/stalled') return;
+    if (request.url === '/retry') {
+      response.writeHead(503, { 'Retry-After': '5' });
+      response.end();
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.write('first');
+    setTimeout(() => response.end('second'), 200);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const options = {
+    timeoutMs: 80,
+    wait: (milliseconds, signal) => delay(milliseconds, undefined, { signal }),
+  };
+  for (const path of ['/stalled', '/retry']) {
+    const started = performance.now();
+    await assert.rejects(connectRelayViewer(
+      (signal) => fetch(url + path, { signal }),
+      options,
+    ));
+    assert.ok(performance.now() - started < 2000);
+  }
+  const response = await connectRelayViewer(
+    (signal) => fetch(url + '/stream', { signal }),
+    options,
+  );
+  assert.equal(await response.text(), 'firstsecond');
 });
 
 test('the preflight signs a driver, linked guardian and outsider before the remaining accounts', async () => {
