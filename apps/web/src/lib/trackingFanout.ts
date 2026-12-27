@@ -9,6 +9,8 @@ declare const __SAFEBUS_CAPACITY_FANOUT_ORIGINS__: string[];
  */
 export const TRACKING_FANOUT_ENABLED =
   typeof window !== 'undefined' &&
+  // Mobile reuses this module without the web-only build definition.
+  typeof __SAFEBUS_CAPACITY_FANOUT_ORIGINS__ !== 'undefined' &&
   __SAFEBUS_CAPACITY_FANOUT_ORIGINS__.includes(window.location.origin);
 export const TRACKING_FANOUT_PATH = '/tracking/live';
 /** Matches the existing administrative and guardian two-minute GPS boundary. */
