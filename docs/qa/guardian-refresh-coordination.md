@@ -4,6 +4,15 @@ Status: repository implementation for human review. Customer authorized this
 frontend milestone on 2026-10-12. No database migration, hosted load, deployment
 or commercial capacity certification is included.
 
+## Current delivery contract
+
+Drivers request GPS every three seconds. In a reviewed live build the foreground
+map and progress line apply the same authorized fix as soon as the database
+commits it. There is no additional three-second timer or per-fix family RPC.
+Control changes, recovery and metadata checks still use authorized reads.
+Earlier refresh intervals below describe fallback behavior, not a live GPS
+schedule. See [deployment and qualification](hosted-tracking-capacity.md).
+
 ## 2026-11-15 efficiency update
 
 The selected map now bounds stop-detail refreshes from ordinary location hints to

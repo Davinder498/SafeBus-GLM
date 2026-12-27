@@ -16,6 +16,9 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { AdminTripAccessError, fetchAdminTripOperations } from '@/services/adminTripDetailService';
 import { useAdminTripRefresh } from '@/hooks/useAdminTripRefresh';
+import { useAdminLiveUpdates } from '@/hooks/useAdminLiveUpdates';
+import type { AdminTrackingFix } from '@/lib/trackingFanout';
+import { applyTripOperationFix } from '@/utils/adminLiveTracking';
 import type { AdminTripStatus } from '@/types/adminTripOverview';
 import type { AdminTripOperation } from '@/types/adminTripDetail';
 import { readTripListQuery } from '@/utils/adminTripListQuery';
@@ -74,6 +77,7 @@ export function AdminTripSearchSection({ reporting = false }: { reporting?: bool
   const [refreshError, setRefreshError] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const sequence = useRef(0);
+  const liveFixes = useRef(new Map<string, AdminTrackingFix>());
   const controller = useRef<AbortController | null>(null);
 
   const load = useCallback(
@@ -107,7 +111,21 @@ export function AdminTripSearchSection({ reporting = false }: { reporting?: bool
           }));
           return;
         }
-        setState({ kind: 'ready', result, evidence });
+        setState(() => {
+          const ids = new Set(result.rows.map((row) => row.id));
+          for (const id of liveFixes.current.keys()) if (!ids.has(id)) liveFixes.current.delete(id);
+          return {
+            kind: 'ready',
+            result: {
+              ...result,
+              rows: result.rows.map((row) => {
+                const fix = liveFixes.current.get(row.id);
+                return fix ? applyTripOperationFix(row, fix) : row;
+              }),
+            },
+            evidence,
+          };
+        });
         setRefreshError(false);
       } catch (cause) {
         if (request === sequence.current && !pending.signal.aborted) {
@@ -188,7 +206,10 @@ export function AdminTripSearchSection({ reporting = false }: { reporting?: bool
     },
     [query.fromDate, load],
   );
-  useAdminTripRefresh(refresh, () => {
+  const invalidateLocations = () => {
+    liveFixes.current.clear();
+    sequence.current += 1;
+    controller.current?.abort();
     setState((current) =>
       current.kind === 'ready'
         ? {
@@ -204,7 +225,38 @@ export function AdminTripSearchSection({ reporting = false }: { reporting?: bool
           }
         : current,
     );
-  });
+  };
+  const liveConnected = useAdminLiveUpdates(
+    (updates) => {
+      setState((current) => {
+        if (current.kind !== 'ready' || current.evidence) return current;
+        const byTrip = new Map(updates.map((fix) => [fix.tripId, fix]));
+        let changed = false;
+        const rows = current.result.rows.map((row) => {
+          const fix = byTrip.get(row.id);
+          if (!fix) return row;
+          const previous = liveFixes.current.get(fix.tripId);
+          if (previous && fix.version < previous.version) return row;
+          const next = applyTripOperationFix(row, fix);
+          if (next !== row) {
+            liveFixes.current.set(fix.tripId, fix);
+            changed = true;
+          }
+          return next;
+        });
+        return changed ? { ...current, result: { ...current.result, rows } } : current;
+      });
+    },
+    invalidateLocations,
+    () => refresh(),
+  );
+  useAdminTripRefresh(
+    refresh,
+    () => {
+      if (!liveConnected) invalidateLocations();
+    },
+    liveConnected,
+  );
 
   function applyDates(event: React.FormEvent) {
     event.preventDefault();

@@ -8,12 +8,12 @@
     "peakConcurrentUsers": 100000
   },
   "assumptions": {
-    "gpsSeconds": 5,
+    "gpsSeconds": 3,
     "guardianPollSeconds": 15,
     "guardianRpcsPerRefresh": 2,
     "adminPollSeconds": 15,
     "adminRpcsPerRefresh": 2,
-    "activeHoursPerDay": 8,
+    "activeHoursPerDay": 4,
     "linkedBusesPerGuardian": 1,
     "largestTenantShare": 0.2,
     "offlineSeconds": 900,

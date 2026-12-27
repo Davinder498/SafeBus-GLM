@@ -239,10 +239,13 @@ describe('fanout snapshot scope', () => {
 
   it('retains the timestamp for a bus still selected when the topic set changes', async () => {
     topics = [topicA];
-    mocks.fetch.mockResolvedValue([{
-      ...location, trackingTopic: topicA,
-      locationRecordedAt: new Date(Date.now() - 5000).toISOString(),
-    }]);
+    mocks.fetch.mockResolvedValue([
+      {
+        ...location,
+        trackingTopic: topicA,
+        locationRecordedAt: new Date(Date.now() - 5000).toISOString(),
+      },
+    ]);
     await render();
     const stream = mocks.streams[0] as StreamRun;
     await act(async () => {
@@ -259,12 +262,24 @@ describe('fanout snapshot scope', () => {
 
   it('remembers an RPC position when a later RPC response is older', async () => {
     topics = [topicA];
-    mocks.fetch.mockResolvedValue([{ ...location, trackingTopic: topicA, latitude: 54,
-      locationRecordedAt: new Date(Date.now()).toISOString() }]);
+    mocks.fetch.mockResolvedValue([
+      {
+        ...location,
+        trackingTopic: topicA,
+        latitude: 54,
+        locationRecordedAt: new Date(Date.now()).toISOString(),
+      },
+    ]);
     await render();
     expect(position(result)).toBe(54);
-    mocks.fetch.mockResolvedValue([{ ...location, trackingTopic: topicA, latitude: 51,
-      locationRecordedAt: new Date(Date.now() - 5000).toISOString() }]);
+    mocks.fetch.mockResolvedValue([
+      {
+        ...location,
+        trackingTopic: topicA,
+        latitude: 51,
+        locationRecordedAt: new Date(Date.now() - 5000).toISOString(),
+      },
+    ]);
     await act(async () => result.refresh());
     expect(position(result)).toBeNull();
   });
@@ -290,7 +305,9 @@ describe('fanout snapshot scope', () => {
   it('hides older RPC coordinates after a disconnect until a newer authorized fix', async () => {
     topics = [topicA];
     const older = new Date(Date.now() - 5_000).toISOString();
-    mocks.fetch.mockResolvedValue([{ ...location, trackingTopic: topicA, locationRecordedAt: older }]);
+    mocks.fetch.mockResolvedValue([
+      { ...location, trackingTopic: topicA, locationRecordedAt: older },
+    ]);
     await render();
     const stream = mocks.streams[0] as StreamRun;
     await act(async () => {
@@ -300,10 +317,14 @@ describe('fanout snapshot scope', () => {
     expect(position(result)).toBe(52);
     await act(async () => stream.handlers.onFallback('tracking_unavailable'));
     expect(position(result)).toBeNull();
-    mocks.fetch.mockResolvedValue([{
-      ...location, trackingTopic: topicA, latitude: 54,
-      locationRecordedAt: new Date(Date.now() + 1000).toISOString(),
-    }]);
+    mocks.fetch.mockResolvedValue([
+      {
+        ...location,
+        trackingTopic: topicA,
+        latitude: 54,
+        locationRecordedAt: new Date(Date.now() + 1000).toISOString(),
+      },
+    ]);
     await act(async () => result.refresh());
     expect(position(result)).toBe(54);
   });
@@ -319,12 +340,38 @@ describe('fanout snapshot scope', () => {
       stream.handlers.onFallback('unauthorized');
     });
     expect(position(result)).toBeNull();
-    mocks.fetch.mockResolvedValue([{
-      ...location, trackingTopic: topicA, latitude: 54,
-      locationRecordedAt: new Date(Date.now() + 1000).toISOString(),
-    }]);
+    mocks.fetch.mockResolvedValue([
+      {
+        ...location,
+        trackingTopic: topicA,
+        latitude: 54,
+        locationRecordedAt: new Date(Date.now() + 1000).toISOString(),
+      },
+    ]);
     await act(async () => result.refresh());
     expect(position(result)).toBeNull();
+  });
+
+  it('clears revoked data until a new, independently authorized stream supplies a newer fix', async () => {
+    topics = [topicA];
+    mocks.fetch.mockResolvedValue([{ ...location, trackingTopic: topicA }]);
+    await render();
+    const stream = mocks.streams[0] as StreamRun;
+    await act(async () => {
+      stream.handlers.onState('connected');
+      stream.handlers.onSnapshot(streamSnapshot(topicA));
+      stream.handlers.onFallback('permissions_changed');
+    });
+    expect(position(result)).toBeNull();
+    await act(async () => stream.handlers.onState('connected'));
+    expect(position(result)).toBeNull();
+    await act(async () =>
+      stream.handlers.onSnapshot({
+        ...streamSnapshot(topicA, 54),
+        recordedAt: new Date(Date.now() + 3000).toISOString(),
+      }),
+    );
+    expect(position(result)).toBe(54);
   });
 
   it('hides previously fetched RPC data when authorization fails before a stream sample', async () => {

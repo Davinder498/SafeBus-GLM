@@ -62,19 +62,21 @@ export function createFanoutCore({
   now = Date.now,
   load,
   authorize,
+  authorizedViewers,
   onDeliver,
   onRevoke = () => {},
   onFallback = () => {},
   timers = { setTimeout, clearTimeout },
   metrics = createMetrics(),
 } = {}) {
-  integer(coalesceMs, 'coalesceMs', 1000, 60000);
-  integer(revalidateMs, 'revalidateMs', coalesceMs, 3600000);
+  if (coalesceMs !== 0) integer(coalesceMs, 'coalesceMs', 1000, 60000);
+  integer(revalidateMs, 'revalidateMs', Math.max(1000, coalesceMs), 3600000);
   integer(maxConsecutiveDrops, 'maxConsecutiveDrops', 1, 100);
   integer(snapshotCacheMs, 'snapshotCacheMs', 0, 5000);
   integer(reauthorizationConcurrency, 'reauthorizationConcurrency', 1, 64);
   integer(reauthorizationTimeoutMs, 'reauthorizationTimeoutMs', 1, 60000);
   if (
+    (coalesceMs === 0 && typeof authorizedViewers !== 'function') ||
     typeof load !== 'function' ||
     typeof authorize !== 'function' ||
     typeof onDeliver !== 'function'
@@ -83,6 +85,7 @@ export function createFanoutCore({
 
   const buses = new Map();
   const subscribers = new Map();
+  let accessEpoch = 0;
   const initialSnapshots = new Map();
   let nextId = 1;
   let closed = false;
@@ -262,6 +265,7 @@ export function createFanoutCore({
     }
     bus.dirty = false;
     bus.flushing = true;
+    let readFailed = false;
     metrics.flushes += 1;
     try {
       let claims = bus.claims;
@@ -275,7 +279,10 @@ export function createFanoutCore({
         if (!stillAuthorized) {
           // A saturated renewal pool may leave a still-valid viewer in place.
           // Retain one cadence-bounded retry so the last update is not lost.
-          if (bus.subscribers.size > 0) bus.dirty = true;
+          if (bus.subscribers.size > 0) {
+            bus.dirty = true;
+            readFailed = true;
+          }
           return;
         }
         snapshot = bus.claims ? await load(topic, bus.claims) : null;
@@ -286,10 +293,43 @@ export function createFanoutCore({
         for (const subscriber of [...bus.subscribers]) revoke(subscriber, 'tracking_unavailable');
         return;
       }
+      if (buses.get(topic) !== bus || closed) return;
+      if (bus.lastSnapshot && snapshot.version < bus.lastVersion) return;
+      // Shared reads must not use one household's grant for a different
+      // household. Recheck the whole viewer set in one server-only read.
+      const viewers = [...bus.subscribers];
+      if (authorizedViewers) {
+        const allowed = [];
+        for (let start = 0; start < viewers.length; start += 512) {
+          const group = viewers.slice(start, start + 512);
+          const rows = await authorizedViewers(
+            topic,
+            group.map((viewer) => viewer.claims),
+          );
+          if (
+            !Array.isArray(rows) ||
+            rows.length !== group.length ||
+            rows.some((row) => typeof row !== 'boolean')
+          ) {
+            for (const viewer of viewers) revoke(viewer, 'authorization_unavailable');
+            return;
+          }
+          allowed.push(...rows);
+        }
+        if (closed || buses.get(topic) !== bus) return;
+
+        for (const [index, viewer] of viewers.entries()) {
+          if (allowed[index] !== true) revoke(viewer, 'unauthorized');
+        }
+        if (buses.get(topic) !== bus) return;
+      }
+
       bus.lastVersion = snapshot.version;
       bus.lastSnapshot = snapshot;
+      bus.cachedSnapshot = bus.dirty ? null : snapshot;
+      bus.cachedAt = now();
       const nextKey = snapshotKey(snapshot);
-      for (const subscriber of bus.subscribers) {
+      for (const subscriber of viewers) {
         if (subscriber.closed) continue;
         if (snapshot.version < subscriber.lastDeliveredVersion) {
           metrics.skippedStale += 1;
@@ -306,19 +346,28 @@ export function createFanoutCore({
         send(subscriber, snapshot, 'update');
       }
     } catch {
+      readFailed = true;
       metrics.loadErrors += 1;
       bus.dirty = true;
     } finally {
       bus.flushing = false;
-      if (bus.dirty && bus.subscribers.size > 0 && !closed) schedule(topic);
+      if (bus.dirty && bus.subscribers.size > 0 && !closed) {
+        // A failing database must not turn immediate mode into a hot retry loop.
+        if (readFailed && coalesceMs === 0) {
+          bus.timer = timers.setTimeout(() => void flush(topic), 250);
+        } else schedule(topic);
+      }
     }
   };
 
   const schedule = (topic) => {
     const bus = buses.get(topic);
-    if (!bus || bus.timer !== null || closed) return;
+    if (!bus || bus.timer !== null || closed || bus.flushing) return;
+    // No second GPS clock. Only collapse hints queued in the same turn.
     const delay =
-      Math.max(50, coalesceMs - (now() % coalesceMs)) + topicJitterMs(topic, coalesceMs);
+      coalesceMs === 0
+        ? 0
+        : Math.max(50, coalesceMs - (now() % coalesceMs)) + topicJitterMs(topic, coalesceMs);
     bus.timer = timers.setTimeout(() => void flush(topic), delay);
     if (typeof bus.timer?.unref === 'function') bus.timer.unref();
   };
@@ -349,6 +398,7 @@ export function createFanoutCore({
   }) => {
     if (closed) return { ok: false, status: 503 };
     if (typeof topic !== 'string' || !topic || !claims) return { ok: false, status: 400 };
+    const setupAccessEpoch = accessEpoch;
     const grantStartedAt = granted ? priorAuthorizedAt : now();
     if (
       !Number.isFinite(grantStartedAt) ||
@@ -391,7 +441,20 @@ export function createFanoutCore({
         break;
       }
     }
-    if (!snapshot || closed || now() >= claims.exp * 1000 || now() - grantStartedAt >= revalidateMs)
+    if (authorizedViewers) {
+      // Snapshot may be shared with another user and joined after the first
+      // permission read; recheck this particular account before first delivery.
+      if (!(await authorize(topic, claims))) return { ok: false, status: 403 };
+      const newest = buses.get(topic)?.lastSnapshot;
+      if (newest && newest.version > snapshot?.version) snapshot = newest;
+    }
+    if (
+      setupAccessEpoch !== accessEpoch ||
+      !snapshot ||
+      closed ||
+      now() >= claims.exp * 1000 ||
+      now() - grantStartedAt >= revalidateMs
+    )
       return { ok: false, status: 403 };
     const subscriber = {
       id: nextId++,
@@ -402,7 +465,7 @@ export function createFanoutCore({
       busNumber: grant.busNumber ?? snapshot.busNumber ?? null,
       authorizedAt: grantStartedAt,
       renewalOffset: spreadRenewals
-        ? topicJitterMs(`${topic}:${claims.sub}:${nextId}`, revalidateMs * 5 / 4)
+        ? topicJitterMs(`${topic}:${claims.sub}:${nextId}`, (revalidateMs * 5) / 4)
         : 0,
       lastDeliveredVersion: Number.isSafeInteger(sinceVersion) ? sinceVersion : 0,
       lastDeliveredKey: null,
@@ -421,6 +484,19 @@ export function createFanoutCore({
     // so a reconnect can prove continuity or detect a gap.
     send(subscriber, snapshot, 'snapshot');
     return { ok: true, id: subscriber.id, snapshot };
+  };
+
+  // Idle buses may have no more GPS fixes after an assignment is revoked.
+  // Invalidate local grants immediately on a committed access-control change.
+  const invalidateAccess = ({ clearOnly = false } = {}) => {
+    accessEpoch++;
+    for (const read of initialSnapshots.values()) read.invalidated = true;
+    initialSnapshots.clear();
+    for (const bus of buses.values()) {
+      bus.cachedSnapshot = null;
+      if (!clearOnly)
+        for (const viewer of [...bus.subscribers]) revoke(viewer, 'permissions_changed');
+    }
   };
 
   const removeSubscriber = (id) => remove(id);
@@ -448,6 +524,8 @@ export function createFanoutCore({
   const reconcileTopic = (topic) => {
     const bus = buses.get(topic);
     if (!bus || bus.subscribers.size === 0) return Promise.resolve(false);
+    if (bus.timer !== null) timers.clearTimeout(bus.timer);
+    bus.timer = null;
     bus.dirty = false;
     return flush(topic).then(() => true);
   };
@@ -462,9 +540,10 @@ export function createFanoutCore({
     if (sweepInProgress) return sweepInProgress;
     const due = [...subscribers.values()]
       .filter(
-        (subscriber) => !subscriber.closed &&
-          now() - subscriber.authorizedAt >= revalidateMs / 4 +
-            (spreadRenewals ? subscriber.renewalOffset : revalidateMs / 4),
+        (subscriber) =>
+          !subscriber.closed &&
+          now() - subscriber.authorizedAt >=
+            revalidateMs / 4 + (spreadRenewals ? subscriber.renewalOffset : revalidateMs / 4),
       )
       .sort(
         (a, b) =>
@@ -498,6 +577,7 @@ export function createFanoutCore({
   return {
     addSubscriber,
     removeSubscriber,
+    invalidateAccess,
     subscriberCurrent,
     markDirty,
     revalidateTopic,

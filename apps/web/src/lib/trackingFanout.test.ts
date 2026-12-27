@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   applyBrowserFreshness,
+  mergeServiceLine,
   mergeFanoutSnapshot,
   parseFanoutSnapshot,
   parseSseFrame,
   runTrackingFanout,
   type FanoutSnapshot,
 } from './trackingFanout';
-import type { GuardianStudentLiveBusLocation } from '@/types/guardianLiveBusLocation';
+import type {
+  GuardianStudentLiveBusLocation,
+  GuardianBusServiceLine,
+} from '@/types/guardianLiveBusLocation';
 
 const topic = `safebus:bus:${'a'.repeat(64)}`;
 const base: GuardianStudentLiveBusLocation = {
@@ -47,9 +51,11 @@ const snapshot = (overrides: Partial<FanoutSnapshot> = {}): FanoutSnapshot => ({
 
 describe('SSE parsing', () => {
   it('reads id, event and data without trusting comments', () => {
-    expect(
-      parseSseFrame(': ping\nid: 7\nevent: update\ndata: {"a":1}\ndata: {"b":2}'),
-    ).toEqual({ id: '7', event: 'update', data: '{"a":1}\n{"b":2}' });
+    expect(parseSseFrame(': ping\nid: 7\nevent: update\ndata: {"a":1}\ndata: {"b":2}')).toEqual({
+      id: '7',
+      event: 'update',
+      data: '{"a":1}\n{"b":2}',
+    });
     expect(parseSseFrame(': ping')).toBeNull();
   });
 
@@ -57,7 +63,9 @@ describe('SSE parsing', () => {
     expect(parseFanoutSnapshot('not json')).toBeNull();
     expect(parseFanoutSnapshot(JSON.stringify({ ...snapshot(), topic: 1 }))).toBeNull();
     expect(parseFanoutSnapshot(JSON.stringify({ ...snapshot(), version: 0 }))).toBeNull();
-    expect(parseFanoutSnapshot(JSON.stringify({ ...snapshot(), locationState: 'live' }))).toBeNull();
+    expect(
+      parseFanoutSnapshot(JSON.stringify({ ...snapshot(), locationState: 'live' })),
+    ).toBeNull();
     expect(parseFanoutSnapshot(JSON.stringify({ ...snapshot(), latitude: null }))).toBeNull();
     expect(parseFanoutSnapshot(JSON.stringify({ ...snapshot(), latitude: 91 }))).toBeNull();
     expect(parseFanoutSnapshot(JSON.stringify({ ...snapshot(), recordedAt: null }))).toBeNull();
@@ -78,7 +86,9 @@ describe('merging shared state', () => {
     });
     const other = { ...base, trackingTopic: `safebus:bus:${'b'.repeat(64)}` };
     expect(mergeFanoutSnapshot([other], snapshot())).toEqual([other]);
-    expect(mergeFanoutSnapshot([{ ...base, trackingTopic: null }], snapshot())).toEqual([{ ...base, trackingTopic: null }]);
+    expect(mergeFanoutSnapshot([{ ...base, trackingTopic: null }], snapshot())).toEqual([
+      { ...base, trackingTopic: null },
+    ]);
   });
 
   it('never regresses an older sample', () => {
@@ -173,10 +183,7 @@ describe('merging shared state', () => {
       longitude: null,
       locationAgeSeconds: 121,
     });
-    const restored = applyBrowserFreshness(
-      [expired[0]],
-      Date.parse('2026-11-30T12:02:01.000Z'),
-    );
+    const restored = applyBrowserFreshness([expired[0]], Date.parse('2026-11-30T12:02:01.000Z'));
     expect(restored[0].locationState).toBe('stale');
     const merged = mergeFanoutSnapshot(
       restored,
@@ -199,15 +206,13 @@ describe('stream transport', () => {
     const body = new ReadableStream<Uint8Array>({
       start(stream) {
         const encoder = new TextEncoder();
-        stream.enqueue(
-          encoder.encode(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`),
-        );
+        stream.enqueue(encoder.encode(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`));
         stream.close();
       },
     });
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
-      return new Response(body, { status: 200 });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     });
     const seen: FanoutSnapshot[] = [];
     await runTrackingFanout({
@@ -272,4 +277,102 @@ describe('stream transport', () => {
     expect(states).toEqual(['connecting', 'unavailable']);
     expect(fallback).toHaveBeenCalledWith('unauthorized');
   });
+});
+
+describe('shared service line', () => {
+  const line: GuardianBusServiceLine = {
+    trackingTopic: topic,
+    lineRevision: 'b'.repeat(64),
+    busNumber: '42',
+    licensePlate: null,
+    routeName: 'Local',
+    tripName: 'Morning',
+    direction: 'forward',
+    tripStatus: 'active',
+    locationState: 'fresh',
+    latitude: 51,
+    longitude: -114,
+    locationRecordedAt: base.locationRecordedAt,
+    progressPosition: 0,
+    progressPercent: 0,
+    progressSource: null,
+    nextStopName: null,
+    nextStopOrder: null,
+    etaUpdatedAt: null,
+    stops: [1, 2].map((order) => ({
+      order,
+      name: 'Stop ' + order,
+      latitude: null,
+      longitude: null,
+      pickupStudentNames: ['Private label'],
+      dropoffStudentNames: [],
+      plannedArrivalTime: null,
+      serviceState: 'unavailable',
+      etaStatus: 'unavailable',
+      etaMinMinutes: null,
+      etaMaxMinutes: null,
+      etaLabel: '',
+    })),
+  };
+  const update = snapshot({
+    progress: {
+      revision: 'b'.repeat(64),
+      position: 0.5,
+      source: 'stop_sequence',
+      stops: [
+        { order: 1, serviceState: 'passed', etaStatus: 'passed', etaMinMinutes: null },
+        { order: 2, serviceState: 'next', etaStatus: 'available', etaMinMinutes: 4 },
+      ],
+    },
+  });
+  const now = update.version;
+  it('moves the marker and progress together and preserves private labels', () => {
+    const fix = parseFanoutSnapshot(JSON.stringify(update));
+    expect(fix).not.toBeNull();
+    const result = mergeServiceLine(line, fix!, now);
+    expect(result).toMatchObject({
+      latitude: update.latitude,
+      progressPercent: 50,
+      nextStopName: 'Stop 2',
+    });
+    expect(result.stops[1]).toMatchObject({
+      pickupStudentNames: ['Private label'],
+      etaMinMinutes: 4,
+    });
+    expect(line.progressPercent).toBe(0);
+  });
+  it('rejects invalid positions and never reuses progress on a changed route or revoked grant', () => {
+    expect(
+      parseFanoutSnapshot(
+        JSON.stringify({ ...update, progress: { ...update.progress, position: 2 } }),
+      ),
+    ).toBeNull();
+    for (const result of [
+      mergeServiceLine({ ...line, lineRevision: 'c'.repeat(64) }, update, now),
+      mergeServiceLine(line, update, now, true),
+      mergeServiceLine(line, update, now + 121000),
+      mergeServiceLine(line, { ...update, tripStatus: 'paused' }, now),
+    ]) {
+      expect(result).toMatchObject({ progressPosition: null, latitude: null, nextStopName: null });
+      expect(result.stops[1].etaStatus).toBe('unavailable');
+    }
+  });
+});
+
+it('cancels a silent relay and hands control back to the secured fallback',async()=>{
+  vi.useFakeTimers();
+  const controller=new AbortController();
+  const fallback=vi.fn(()=>controller.abort());
+  try{
+    const request=runTrackingFanout({
+      topics:[topic],signal:controller.signal,getAccessToken:async()=> 'synthetic',
+      handlers:{onSnapshot:vi.fn(),onState:vi.fn(),onFallback:fallback},
+      fetchImpl:async (_url,options)=>new Response(new ReadableStream({
+        start(stream){options?.signal?.addEventListener('abort',()=>stream.error(new Error('stalled')));}
+      }),{headers:{'content-type':'text/event-stream'}})
+    });
+    await vi.advanceTimersByTimeAsync(35_001);
+    await request;
+    expect(fallback).toHaveBeenCalledWith('tracking_unavailable');
+  }finally{controller.abort();vi.useRealTimers();}
 });

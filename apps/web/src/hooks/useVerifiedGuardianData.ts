@@ -8,13 +8,14 @@ type LoadState<T> = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; d
 const REFRESH_INTERVAL_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 
-export interface GuardianRefreshPolicy {
+export interface GuardianRefreshPolicy<T = unknown> {
   intervalMs?: number;
   jitterMs?: number;
   recoveryJitterMs?: number;
   liveMinIntervalMs?: number;
   maxRetryMs?: number;
   throttleLocationOnly?: boolean;
+  streaming?: (data: T) => boolean;
   sharedTopics?: readonly string[];
 }
 
@@ -22,7 +23,7 @@ export interface GuardianRefreshPolicy {
 export function useVerifiedGuardianData<T>(
   fetchData: (signal: AbortSignal) => Promise<T>,
   scope = '',
-  policy: GuardianRefreshPolicy = {},
+  policy: GuardianRefreshPolicy<T> = {},
   selectTrackingTopics?: (data: T) => readonly string[],
 ) {
   const {
@@ -46,8 +47,17 @@ export function useVerifiedGuardianData<T>(
   const clearRef = useRef<(preserveRecovery?: boolean) => void>(() => {});
   const recoverRef = useRef<() => void>(() => {});
   const refresh = useCallback(() => loadRef.current(), []);
+  const streamPolicy = useRef(policy.streaming);
+  streamPolicy.current = policy.streaming;
+  const verifiedData = useRef<T | null>(null);
   const invalidate = useCallback(
     (kind?: TrackingInvalidationKind) => {
+      if (
+        kind === 'location' &&
+        verifiedData.current !== null &&
+        streamPolicy.current?.(verifiedData.current)
+      )
+        return;
       loadRef.current(throttleLocationOnly && kind !== 'location' ? 'control' : 'live');
     },
     [throttleLocationOnly],
@@ -81,6 +91,7 @@ export function useVerifiedGuardianData<T>(
 
   useEffect(() => {
     let disposed = false;
+    verifiedData.current = null;
     let queued: 'live' | 'control' | null = null;
     let liveTimer: ReturnType<typeof setTimeout> | null = null;
     let liveEligibleAt = 0;
@@ -179,6 +190,7 @@ export function useVerifiedGuardianData<T>(
         clearTimeout(current.timeout);
         request = null;
         if (state.kind === 'error') controller.abort();
+        verifiedData.current = state.kind === 'ready' ? state.data : null;
         failures = state.kind === 'error' ? failures + 1 : 0;
         setSnapshot((previous) => ({
           userId,
@@ -210,10 +222,11 @@ export function useVerifiedGuardianData<T>(
       if (disposed || recoveryTimer !== null) return;
       const delay = Math.floor(Math.random() * recoveryJitterMs);
       if (delay === 0) load('control');
-      else recoveryTimer = setTimeout(() => {
-        recoveryTimer = null;
-        load('control');
-      }, delay);
+      else
+        recoveryTimer = setTimeout(() => {
+          recoveryTimer = null;
+          load('control');
+        }, delay);
     };
     load();
     const visibilityChanged = () => {

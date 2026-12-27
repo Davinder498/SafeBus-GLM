@@ -1,6 +1,6 @@
 import { NativeBackButton } from '@/components/navigation/NativeBackButton';
 import { DashboardLayout, guardianNavGroups } from '@/components/layout/DashboardLayout';
-import { useCallback } from 'react';
+import { useCallback, useState, useLayoutEffect } from 'react';
 import { BusFront } from 'lucide-react';
 import { useAppSurface } from '@/contexts/AppSurfaceContext';
 import { GuardianLiveBusMap } from '@/components/guardian/GuardianLiveBusMap';
@@ -72,14 +72,22 @@ export function GuardianLiveMapPage() {
         : Promise.resolve([]),
     [selectedBusNumber],
   );
+  const [deliveryReady, setDeliveryReady] = useState(false);
   const { state: serviceLineState, refresh: refreshServiceLines } = useVerifiedGuardianData(
     fetchSelectedServiceLines,
     `live-map:${selectedBusNumber}`,
-    { liveMinIntervalMs: 15_000, throttleLocationOnly: true },
+    {
+      liveMinIntervalMs: 15_000,
+      streaming: (lines) =>
+        deliveryReady && lines.length > 0 && lines.every((line) => Boolean(line.trackingTopic)),
+      throttleLocationOnly: true,
+    },
     (lines) => lines.flatMap((line) => (line.trackingTopic ? [line.trackingTopic] : [])),
   );
   const {
     state,
+    serviceLines: liveLines,
+    streaming,
     refreshing,
     lastRefreshedAt,
     connectionState,
@@ -89,7 +97,9 @@ export function GuardianLiveMapPage() {
       ? serviceLineState.data.flatMap((line) => (line.trackingTopic ? [line.trackingTopic] : []))
       : [],
     'map',
+    serviceLineState.kind === 'ready' ? serviceLineState.data : [],
   );
+  useLayoutEffect(() => setDeliveryReady(Boolean(streaming)), [streaming]);
   const mapTileConfig = useMapTileConfig();
   const busGroups = state.kind === 'ready' ? groupGuardianBuses(state.locations) : [];
   const visibleGroups = selectedBusNumber
@@ -102,7 +112,8 @@ export function GuardianLiveMapPage() {
     refreshLocation();
     refreshServiceLines();
   }, [refreshLocation, refreshServiceLines]);
-  const serviceLines = serviceLineState.kind === 'ready' ? serviceLineState.data : [];
+  const serviceLines =
+    liveLines ?? (serviceLineState.kind === 'ready' ? serviceLineState.data : []);
 
   if (appSurface === 'native-mobile') {
     return (

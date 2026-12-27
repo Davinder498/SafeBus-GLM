@@ -17,6 +17,9 @@ import {
   type AdminTripOperationalStatus,
 } from '@/services/phase6OperationsService';
 import { useAdminTripRefresh } from '@/hooks/useAdminTripRefresh';
+import { useAdminLiveUpdates } from '@/hooks/useAdminLiveUpdates';
+import type { AdminTrackingFix } from '@/lib/trackingFanout';
+import { applyDetailFix } from '@/utils/adminLiveTracking';
 import type { AdminTripDetail } from '@/types/adminTripDetail';
 import {
   ALBERTA_TIME_ZONE,
@@ -48,6 +51,9 @@ export function AdminTripDetailPage() {
   const [dispatch, setDispatch] = useState<AdminTripOperationalStatus | null>(null);
   const [dispatchError, setDispatchError] = useState(false);
   const sequence = useRef(0);
+  const liveFix = useRef<AdminTrackingFix | null>(null);
+  const currentDetail = useRef(detail);
+  currentDetail.current = detail;
   const refreshDispatch = useCallback(async () => {
     try {
       const statuses = await getAdminActiveTripOperationalStatuses();
@@ -65,7 +71,7 @@ export function AdminTripDetailPage() {
       try {
         const next = await fetchAdminTripDetail(tripId);
         if (request !== sequence.current) return;
-        setDetail(next);
+        setDetail(() => (next && liveFix.current ? applyDetailFix(next, liveFix.current) : next));
         setError(null);
         setCheckedAt(Date.now());
         setClock(Date.now());
@@ -88,6 +94,7 @@ export function AdminTripDetailPage() {
     [tripId, refreshDispatch],
   );
   useEffect(() => {
+    liveFix.current = null;
     setDetail(null);
     setDispatch(null);
     void load();
@@ -95,11 +102,37 @@ export function AdminTripDetailPage() {
       sequence.current += 1;
     };
   }, [load]);
+  const liveConnected = useAdminLiveUpdates(
+    (updates) => {
+      const fix = updates.find((update) => update.tripId === tripId);
+      if (!fix || (liveFix.current && fix.version < liveFix.current.version)) return;
+      if (
+        !currentDetail.current ||
+        applyDetailFix(currentDetail.current, fix) === currentDetail.current
+      )
+        return;
+      liveFix.current = fix;
+      setDetail((current) => (current ? applyDetailFix(current, fix) : current));
+      setCheckedAt(Date.now());
+      setClock(Date.now());
+    },
+    () => {
+      liveFix.current = null;
+      sequence.current += 1;
+      setCheckedAt(0);
+    },
+    () => {
+      void load(true);
+    },
+  );
   useAdminTripRefresh(
     () => {
       if (!detail || ['active', 'paused'].includes(detail.trip.status)) void load(true);
     },
-    () => setCheckedAt(0),
+    () => {
+      if (!liveConnected) setCheckedAt(0);
+    },
+    liveConnected,
   );
   useEffect(() => {
     const sync = () => {

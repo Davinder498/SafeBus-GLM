@@ -1,3 +1,4 @@
+import { createAdminFeed } from './admin-feed.mjs';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createClient } from '@supabase/supabase-js';
@@ -11,13 +12,17 @@ import { createFanoutServer } from './server.mjs';
 
 async function start() {
   const config = fanoutConfig(process.env);
-  const ca = process.env.SAFEBUS_FANOUT_DATABASE_CA
-    ? await readFile(process.env.SAFEBUS_FANOUT_DATABASE_CA, 'utf8')
-    : undefined;
+  const caPath = process.env.SAFEBUS_FANOUT_DATABASE_CA;
+  if (!caPath) throw new Error('Tracking database CA required');
+  const ca = await readFile(caPath, 'utf8');
+  if (!ca.includes('-----BEGIN CERTIFICATE-----')) throw new Error('Invalid tracking CA');
+  const ssl = { ca, rejectUnauthorized: true };
   const pool = new pg.Pool({
     connectionString: config.connectionString,
-    ssl: ca ? { ca, rejectUnauthorized: true } : undefined,
-    max: 8,
+    ssl,
+    max: config.poolSize,
+    query_timeout: 2400,
+    statement_timeout: 2200,
     connectionTimeoutMillis: 2000,
     application_name: 'safebus-tracking-fanout',
   });
@@ -45,11 +50,14 @@ async function start() {
       auth,
       issuer: `${config.url}/auth/v1`,
     });
+    const adminFeed = createAdminFeed({ load: (topic, claims) => db.load(topic, claims) });
     const db = createFanoutDb({
       pool,
       connectionString: config.connectionString,
-      ssl: ca ? { ca, rejectUnauthorized: true } : undefined,
+      ssl,
       onTopic: (topic) => core.markDirty(topic),
+      onAdmin: adminFeed.notify,
+      onAccessChanged: (key) => fanout.accessChanged(key),
       onReconnect: () => core.reconcileAll(),
       onDisconnect: () => fanout.listenerDisconnected(),
     });
@@ -59,10 +67,12 @@ async function start() {
       spreadRenewals: config.spreadRenewals,
       authorize: db.authorize,
       load: db.load,
+      authorizedViewers: db.authorizedViewers ?? null,
       onDeliver: () => true,
     });
     const fanout = createFanoutServer({
       core,
+      adminFeed,
       authorize: db.authorize,
       verify,
       maxConnections: config.maxConnections,

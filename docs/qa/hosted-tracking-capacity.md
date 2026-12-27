@@ -1,5 +1,88 @@
 # Hosted tracking: evidence and execution boundaries
 
+## Current production qualification direction
+
+The owner authorized the existing production project for this specific capacity
+test. The separate hosted project below is no longer the intended test target.
+The historical hosted-only commands, credentials, isolation and cleanup rules
+below remain pinned to that separate target and **must not be reused against
+production**. No production fixture writer or cleanup authorization is implied.
+Production must use a separately reviewed and protected workflow with synthetic
+run-owned fixtures, verified isolation, recovery, cost approval and stop controls.
+
+Drivers report GPS every three seconds. On each newly accepted database position,
+guardian mobile map and progress line and authorized admin views should receive
+an immediate update. There are 50 distinct signed-in guardians per bus, each with
+both guardian views open. Start with 1,000 buses for five minutes, then, only
+after review and the next stage's cost approval, run 5,000 buses for 15 minutes.
+There is no 10-, 100- or 500-bus production stage and no required time of day.
+
+| Buses | Guardians | Guardian views | Time | GPS offers | Intervals per surface |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 50,000 | 100,000 | 5 min | 100,000 | 5,000,000 |
+| 5,000 | 250,000 | 500,000 | 15 min | 1,500,000 | 75,000,000 |
+
+The production workload needs at least 51,003 / 255,003 distinct test accounts,
+including one negative control and two test authority administrators. A quote
+must account for any additional accounts, existing monthly usage, shared quotas,
+both screens, admin sessions, generators, network, maps and service costs.
+`node scripts/production-capacity.mjs plan 5000` and its estimate, budget and
+assessment modes operate offline; they cannot create fixtures or send traffic,
+and their output is not proof of provenance or approval. Record capture-to-commit
+and commit-to-view measurements separately, including real Android rendering and
+authorized administrator views. Require at least 99% of fixes to reach each
+guardian surface within three seconds of capture and no healthy viewer more than
+ten seconds behind. A 15-minute pass demonstrates only the tested conditions.
+
+## Delivery release and rollback (not deployed)
+
+One active Android trip requests a fix every three seconds. The existing encrypted
+queue uploads valid samples and retries outages. A location commit wakes the relay
+without a second timer. The guardian stream carries the marker and common trip
+progress for the same committed version; the authorized baseline supplies only
+that family's stop labels. Never join mismatched revisions. The administrative
+feed is independent, scoped by authority and protected by the existing role,
+session and MFA checks. The legacy fallback and control-data verification timers
+are not live-delivery evidence. A slower/offline phone is not a passing sample.
+
+1. Review the actual hosted schema, recovery point, locks and trigger ownership.
+   Verify shared bus tracking and shared progress, then the pending
+   `20261130120000_tracking_fanout.sql` including both commit triggers, then
+   `20261227183000_live_trip_delivery.sql`. Rehearse only the missing
+   forward changes in a protected rollback transaction. Check the provider-owned
+   session and MFA trigger permissions, sign-in, session refresh, MFA enrollment,
+   revocation, expiry, sign-out and rollback before promotion. A failed trigger
+   could interrupt authentication. Do not skip these tests or grant additional
+   rights to the relay. No database changes are made by the app builds.
+2. Run the reviewed tracking service with the restricted relay login, trusted
+   database CA file (`SAFEBUS_FANOUT_DATABASE_CA`), verified issuer, production
+   target and no coalescing. Route **only** GET and OPTIONS
+   `https://safebus.kids/tracking/live` to the private relay before the SPA rewrite.
+   Require TLS, preserve Authorization, stream without compression, buffering,
+   redirects or caching, and suppress access logs for this path. Never expose
+   health endpoints, query strings, bearer tokens or locations. Check CORS from
+   Android and web, listener drop, stalled readers and credential rotation.
+3. Only after release review, build Android and web with
+   `SAFEBUS_LIVE_DELIVERY=reviewed`. Unreviewed builds remain on the old
+   secured path. Verify on real phones and the admin dashboard, including
+   pause/resume, screen lock, offline replay, role changes and expired sessions.
+   Disable the build opt-in and restore the previous clients first on rollback;
+   drain streams, stop relays, then restore the reviewed prior function
+   definitions and remove only this release's triggers, RPCs, helpers and index
+   through the protected database release. Do not replay migrations or reset data.
+
+**Preflight sizing:** the worst case is 500,000 independent streams plus admins.
+At the default 20,000-stream ceiling this needs at least 26 relay instances,
+each currently with a dedicated listener and up to two query connections.
+That is up to 78 database connections before driver traffic or ordinary use.
+Do not dispatch if this exceeds available headroom. Verify topic affinity,
+failover, actual pool usage, the cost of per-viewer checks inside the batched
+grant RPC, and address the connection budget before opening a stage. Measure
+bytes per progress frame and independent Android render times. A local relay
+test, passing SQL fixtures or a plan JSON is not fleet evidence.
+
+## Historical isolated-hosted preparation
+
 ## Scope
 
 Hosted capacity is a new isolated Canada Central project. The reviewed public project
@@ -123,6 +206,9 @@ the main application. Quote generator nodes and TLS termination, fan-out servers
 network, web map tile sessions, test-only Android distribution, CPU, storage,
 Redis if tested, logs and cleanup. Abort on missing telemetry or breached limits;
 do not enable automatic upgrades.
+
+The following table records the **superseded** isolated-hosted proposal, not the
+current production qualification stages above:
 
 | Buses | Guardians |   Time | Driver GPS offers | Three-second viewer intervals |
 | ----: | --------: | -----: | ----------------: | ----------------------------: |

@@ -12,13 +12,13 @@ for (let index = 2; index < process.argv.length; index += 1) {
 }
 const buses = Number(args.get('buses') ?? 10000);
 const viewers = Number(args.get('viewers') ?? 10000);
-const cadenceMs = Number(args.get('cadence') ?? 5000);
+const cadenceMs = Number(args.get('cadence') ?? 3000);
 const seconds = Number(args.get('seconds') ?? 30);
 if (![500, 5000, 10000].includes(buses)) throw new Error('buses must be 500, 5000 or 10000');
 if (![50, 500, 10000, 500000].includes(viewers))
   throw new Error('viewers must be 50, 500, 10000 or 500000 total');
-if (![5000, 10000, 15000].includes(cadenceMs))
-  throw new Error('cadence must be 5000, 10000 or 15000');
+if (![3000, 5000, 10000, 15000].includes(cadenceMs))
+  throw new Error('cadence must be 3000, 5000, 10000 or 15000');
 
 const topicFor = (index) =>
   `safebus:bus:${createHash('sha256').update(`bus-${index}:safebus:bus:v1`).digest('hex')}`;
@@ -71,10 +71,15 @@ for (let index = 0; index < viewers; index += 1) {
 const addMs = performance.now() - addStart;
 const peak = core.stats().peakSubscribersPerBus;
 
-// One GPS update per bus every five seconds, independent of the viewer cadence.
+// Synthetic GPS arrival rate remains three seconds even when the fan-out
+// coalescing cadence is configured separately for a comparison.
+let offeredGpsEvents = 0;
 const gpsTimer = setInterval(() => {
-  for (const topic of topics) core.markDirty(topic);
-}, 5000);
+  for (const topic of topics) {
+    core.markDirty(topic);
+    offeredGpsEvents++;
+  }
+}, 3000);
 
 await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
 clearInterval(gpsTimer);
@@ -99,7 +104,8 @@ console.log(
       seconds: Math.round(elapsed),
       peakSubscribersPerBus: peak,
       addSubscriberMs: Math.round(addMs),
-      plannedGpsEvents: Math.round(buses * (elapsed / 5)),
+      plannedGpsEvents: buses * Math.floor(seconds / 3),
+      offeredGpsEvents,
       sharedStateLoads: loads,
       deliveries,
       deliveriesPerSecond: Math.round(deliveries / elapsed),

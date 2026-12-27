@@ -7,6 +7,8 @@ export function createFanoutDb({
   ssl = undefined,
   Client = pg.Client,
   onTopic,
+  onAdmin,
+  onAccessChanged,
   onReconnect,
   onDisconnect,
   log = () => {},
@@ -33,6 +35,23 @@ export function createFanoutDb({
     return rows[0]?.grant ?? null;
   };
 
+  const authorizedViewers = async (topic, claims) => {
+    queryCounts.authorizationReads += 1;
+
+    const sessions = new Map();
+    const indices = claims.map((verified) => {
+      const key = JSON.stringify(verified);
+      if (!sessions.has(key)) sessions.set(key, { index: sessions.size, verified });
+      return sessions.get(key).index;
+    });
+    const { rows } = await pool.query(
+      "select safebus_private.tracking_fanout_authorize($1, jsonb_build_object('viewers', $2::jsonb)) as access",
+      [topic, JSON.stringify([...sessions.values()].map((entry) => entry.verified))],
+    );
+    const grants = rows[0]?.access?.allowed;
+    if (!Array.isArray(grants) || grants.length !== sessions.size) return null;
+    return indices.map((index) => grants[index] === true);
+  };
   const load = async (topic, claims) => {
     queryCounts.snapshotReads += 1;
     const { rows } = await pool.query(
@@ -64,8 +83,11 @@ export function createFanoutDb({
     listener = client;
     client.on('notification', (message) => {
       lastNotifyAt = Date.now();
+      if (message.channel === 'safebus_tracking_acl') onAccessChanged?.(message.payload);
       if (message.channel === 'safebus_tracking' && typeof message.payload === 'string')
         onTopic?.(message.payload);
+      if (message.channel === 'safebus_admin_tracking' && typeof message.payload === 'string')
+        onAdmin?.(message.payload);
     });
     client.on('error', () => {
       if (listener !== client) return;
@@ -92,6 +114,8 @@ export function createFanoutDb({
     try {
       await client.connect();
       await client.query('listen safebus_tracking');
+      if (onAdmin) await client.query('listen safebus_admin_tracking');
+      if (onAccessChanged) await client.query('listen safebus_tracking_acl');
       if (closed || listener !== client) {
         await client.end();
         return;
@@ -139,6 +163,7 @@ export function createFanoutDb({
   };
 
   return {
+    authorizedViewers,
     authorize,
     load,
     start,

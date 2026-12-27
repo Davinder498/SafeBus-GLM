@@ -1,3 +1,4 @@
+import { liveOrigin } from '../../packages/config/live-origin.js';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
@@ -18,6 +19,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     define: {
+      __SAFEBUS_LIVE_ORIGIN__: JSON.stringify(liveOrigin(mode, process.env.VITE_SUPABASE_URL, process.env.SAFEBUS_LIVE_DELIVERY)),
       __SAFEBUS_CAPACITY_FANOUT_ORIGINS__: JSON.stringify(
         mode === 'hosted-capacity' &&
           typeof capacityTarget.projectRef === 'string' &&
