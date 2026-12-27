@@ -42,19 +42,23 @@ async function waitFor(predicate, timeoutMs = 8000, label = 'condition') {
   throw new Error(`Timed out waiting for ${label}.`);
 }
 
-async function connectViewer({ base, topic, token, signal, onSnapshot, onFallback, onState }) {
+async function connectViewer({ base, topic, token, signal, onSnapshot, onFallback, onState, onRetry, onFailure }) {
   const response = await connectRelayViewer(
-    (connectSignal) => fetch(
+    async (connectSignal) => fetch(
       `${base}/tracking/live?topics=${encodeURIComponent(topic)}&since=0`,
       {
         headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
         redirect: 'error',
         signal: connectSignal,
       },
-    ),
+    ).catch((error) => {
+      onFailure(error.cause?.code ?? error.name);
+      throw error;
+    }),
     {
       signal,
       timeoutMs: 5000,
+      onRetry,
       wait: (ms, waitSignal) => delay(ms, undefined, { signal: waitSignal }),
     },
   );
@@ -104,10 +108,11 @@ async function connectViewer({ base, topic, token, signal, onSnapshot, onFallbac
   }
 }
 
-export async function runTrackingRelayRehearsal({ buses = 10, viewersPerBus = 5 } = {}) {
+export async function runTrackingRelayRehearsal({ buses = 10, viewersPerBus = 5, rampBatch = 0 } = {}) {
   if (!Number.isInteger(buses) || buses < 1 || buses > 100) throw new Error('buses must be 1..100');
   if (!Number.isInteger(viewersPerBus) || viewersPerBus < 1 || viewersPerBus > 50)
     throw new Error('viewersPerBus must be 1..50');
+  if (![0, 50, 100].includes(rampBatch)) throw Error("Invalid admission batch");
   ReceiverClient.instances = [];
   const topics = Array.from(
     { length: buses },
@@ -182,6 +187,8 @@ export async function runTrackingRelayRehearsal({ buses = 10, viewersPerBus = 5 
   const readers = [];
   let connectionFailure;
   const startedAt = Date.now();
+  let retryCount = 0;
+  const failuresByCode = {};
   try {
     for (let bus = 0; bus < buses; bus += 1) {
       for (let viewer = 0; viewer < viewersPerBus; viewer += 1) {
@@ -194,6 +201,8 @@ export async function runTrackingRelayRehearsal({ buses = 10, viewersPerBus = 5 
           topic: topics[bus],
           token: `viewer-${bus * viewersPerBus + viewer}`,
           signal: controller.signal,
+          onRetry: () => retryCount++,
+          onFailure: (code) => { failuresByCode[code] = (failuresByCode[code] ?? 0) + 1; },
           onSnapshot: (snapshot) => entry.events.push(snapshot),
           onState: (state) => entry.states.push(state),
           onFallback: (reason) => entry.fallbacks.push(reason),
@@ -201,6 +210,12 @@ export async function runTrackingRelayRehearsal({ buses = 10, viewersPerBus = 5 
           if (!controller.signal.aborted) connectionFailure ??= error;
         });
         readers.push(reader);
+        if (rampBatch && viewers.length % rampBatch === 0) {
+          await waitFor(() => {
+            if (connectionFailure) throw connectionFailure;
+            return viewers.every((v) => v.events.length > 0);
+          }, 5000, "connection batch");
+        }
       }
     }
     await waitFor(
@@ -282,6 +297,9 @@ export async function runTrackingRelayRehearsal({ buses = 10, viewersPerBus = 5 
       buses,
       viewers: viewers.length,
       connections: viewers.length,
+      initialRetries: retryCount,
+      rampBatch,
+      failedAttempts: failuresByCode,
       elapsedMs: Date.now() - startedAt,
       rounds: 3,
       missedPublishReconciled: true,

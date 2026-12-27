@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
+import capacityTarget from '../../config/hosted-capacity.json';
 import { themeHtmlPlugin } from '../../packages/config/theme-html-plugin.js';
 import { netlifyFunctionsPlugin } from './vite-plugin-netlify-functions';
 
@@ -16,6 +17,17 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
+    define: {
+      __SAFEBUS_CAPACITY_FANOUT_ORIGINS__: JSON.stringify(
+        mode === 'hosted-capacity' &&
+          typeof capacityTarget.projectRef === 'string' &&
+          /^[a-z0-9]{20}$/.test(capacityTarget.projectRef) &&
+          !['ckrkfylsyihwouvesypm', 'deladookciebwvqojhkv'].includes(capacityTarget.projectRef) &&
+          process.env.VITE_SUPABASE_URL === `https://${capacityTarget.projectRef}.supabase.co`
+          ? capacityTarget.relayOrigins
+          : [],
+      ),
+    },
     plugins: [react(), netlifyFunctionsPlugin(), themeHtmlPlugin()],
     resolve: {
       alias: {

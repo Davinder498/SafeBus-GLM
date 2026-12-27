@@ -9,7 +9,9 @@ enum TrackingUploadRoute {
     RECOVERY_BATCH("recovery-batch", "deladookciebwvqojhkv.supabase.co",
         "https://localhost:8443/tracking/v2/location"),
     BUSSAFE_BATCH("bussafe-batch", "ckrkfylsyihwouvesypm.supabase.co",
-        "https://safebus.kids/tracking/v2/location");
+        "https://safebus.kids/tracking/v2/location"),
+    HOSTED_CAPACITY("hosted-capacity", BuildConfig.HOSTED_CAPACITY_PROJECT_REF + ".supabase.co",
+        "https://" + BuildConfig.HOSTED_CAPACITY_PROJECT_REF + ".supabase.co/rest/v1/rpc/ingest_driver_location_event");
 
     static final TrackingUploadRoute CURRENT = select(BuildConfig.GPS_ROUTE);
     private final String name;
@@ -31,6 +33,9 @@ enum TrackingUploadRoute {
 
     boolean accepts(String authUrl) {
         if (authUrl == null) return false;
+        if (this == HOSTED_CAPACITY && (!BuildConfig.HOSTED_CAPACITY_PROJECT_REF.matches("[a-z0-9]{20}")
+            || "ckrkfylsyihwouvesypm".equals(BuildConfig.HOSTED_CAPACITY_PROJECT_REF)
+            || "deladookciebwvqojhkv".equals(BuildConfig.HOSTED_CAPACITY_PROJECT_REF))) return false;
         try {
             URI uri = URI.create(authUrl);
             return "https".equalsIgnoreCase(uri.getScheme()) && authHost.equalsIgnoreCase(uri.getHost())

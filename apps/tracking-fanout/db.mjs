@@ -14,6 +14,7 @@ export function createFanoutDb({
 } = {}) {
   if (typeof pool?.query !== 'function' || typeof connectionString !== 'string')
     throw new Error('Invalid fan-out database configuration.');
+  const queryCounts = { authorizationReads: 0, snapshotReads: 0 };
   let listener = null;
   let listening = false;
   let attempts = 0;
@@ -24,6 +25,7 @@ export function createFanoutDb({
   let listenerEpoch = 0;
 
   const authorize = async (topic, claims) => {
+    queryCounts.authorizationReads += 1;
     const { rows } = await pool.query(
       'select safebus_private.tracking_fanout_authorize($1, $2::jsonb) as grant',
       [topic, JSON.stringify(claims)],
@@ -32,6 +34,7 @@ export function createFanoutDb({
   };
 
   const load = async (topic, claims) => {
+    queryCounts.snapshotReads += 1;
     const { rows } = await pool.query(
       'select safebus_private.tracking_fanout_snapshot($1, $2::jsonb) as state',
       [topic, JSON.stringify(claims)],
@@ -142,6 +145,7 @@ export function createFanoutDb({
     close,
     health: () => ({
       listening,
+      ...queryCounts,
       listenerEpoch,
       lastNotifyAt: lastNotifyAt === 0 ? null : new Date(lastNotifyAt).toISOString(),
       listenerAttempts: attempts,

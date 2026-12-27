@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 const projects = new Map([
   ['recovery', 'deladookciebwvqojhkv'],
   ['production', 'ckrkfylsyihwouvesypm'],
@@ -9,8 +11,19 @@ export function renewalSweepIntervalMs(coalesceMs, revalidateMs) {
   return Math.min(coalesceMs, Math.max(1000, Math.floor(revalidateMs / 4)));
 }
 
-export function fanoutConfig(env) {
-  const project = projects.get(env.SAFEBUS_FANOUT_TARGET ?? 'recovery');
+export function fanoutConfig(env, reviewed) {
+  const target = env.SAFEBUS_FANOUT_TARGET ?? 'recovery';
+  let project = projects.get(target);
+  if (target === 'hosted-capacity') {
+    const capacityTarget = reviewed ?? JSON.parse(readFileSync(
+      new URL('../../config/hosted-capacity.json', import.meta.url), 'utf8',
+    ));
+    const capacityProject = capacityTarget.projectRef;
+    if (
+      typeof capacityProject === 'string' && /^[a-z0-9]{20}$/.test(capacityProject) &&
+      ![...projects.values()].includes(capacityProject)
+    ) project = capacityProject;
+  }
   const url = env.SAFEBUS_FANOUT_SUPABASE_URL;
   const key = env.SAFEBUS_FANOUT_PUBLISHABLE_KEY;
   if (!project || url !== `https://${project}.supabase.co` || !key?.startsWith('sb_publishable_')) {
@@ -19,7 +32,8 @@ export function fanoutConfig(env) {
   const port = Number(env.SAFEBUS_FANOUT_PORT ?? 8081);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid fan-out port');
   const coalesceMs = Number(env.SAFEBUS_FANOUT_COALESCE_MS ?? 10000);
-  if (!cadences.has(coalesceMs)) throw new Error('Invalid fan-out cadence');
+  if (!cadences.has(coalesceMs) && !(target === 'hosted-capacity' && coalesceMs === 3000))
+    throw new Error('Invalid fan-out cadence');
   const revalidateMs = Number(env.SAFEBUS_FANOUT_REVALIDATE_MS ?? 60000);
   if (!Number.isInteger(revalidateMs) || revalidateMs < coalesceMs || revalidateMs > 3600000)
     throw new Error('Invalid fan-out revalidation interval');
@@ -52,5 +66,6 @@ export function fanoutConfig(env) {
     coalesceMs,
     revalidateMs,
     maxConnections,
+    spreadRenewals: target === 'hosted-capacity',
   };
 }

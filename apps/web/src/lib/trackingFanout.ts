@@ -1,11 +1,15 @@
 import type { GuardianStudentLiveBusLocation } from '@/types/guardianLiveBusLocation';
 
+declare const __SAFEBUS_CAPACITY_FANOUT_ORIGINS__: string[];
+
 /**
  * The fan-out transport is additive. Until the dedicated service is deployed,
  * the existing authorized RPC polling remains the only source of positions.
  * Enablement is a reviewed deployment step, not a runtime toggle.
  */
-export const TRACKING_FANOUT_ENABLED = false;
+export const TRACKING_FANOUT_ENABLED =
+  typeof window !== 'undefined' &&
+  __SAFEBUS_CAPACITY_FANOUT_ORIGINS__.includes(window.location.origin);
 export const TRACKING_FANOUT_PATH = '/tracking/live';
 /** Matches the existing administrative and guardian two-minute GPS boundary. */
 export const LOCATION_FRESH_MS = 120_000;
@@ -200,6 +204,7 @@ export async function runTrackingFanout(options: FanoutStreamOptions): Promise<v
     try {
       const token = await getAccessToken();
       if (!token) {
+        handlers.onFallback('unauthorized');
         handlers.onState('unavailable');
         return;
       }
@@ -214,6 +219,7 @@ export async function runTrackingFanout(options: FanoutStreamOptions): Promise<v
         signal,
       });
       if (response.status === 401 || response.status === 403) {
+        handlers.onFallback('unauthorized');
         handlers.onState('unavailable');
         return;
       }

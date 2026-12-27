@@ -56,6 +56,7 @@ async function start() {
     const core = createFanoutCore({
       coalesceMs: config.coalesceMs,
       revalidateMs: config.revalidateMs,
+      spreadRenewals: config.spreadRenewals,
       authorize: db.authorize,
       load: db.load,
       onDeliver: () => true,

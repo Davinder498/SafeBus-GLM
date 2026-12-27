@@ -1,7 +1,46 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFanoutDb } from '../../apps/tracking-fanout/db.mjs';
-import { renewalSweepIntervalMs } from '../../apps/tracking-fanout/config.mjs';
+import { fanoutConfig, renewalSweepIntervalMs } from '../../apps/tracking-fanout/config.mjs';
+
+test('three-second cadence requires the reviewed non-production capacity target', () => {
+  const projectRef = 'abcdefghijklmnopqrst';
+  const env = {
+    SAFEBUS_FANOUT_TARGET: 'hosted-capacity',
+    SAFEBUS_FANOUT_SUPABASE_URL: `https://${projectRef}.supabase.co`,
+    SAFEBUS_FANOUT_PUBLISHABLE_KEY: 'sb_publishable_test',
+    SAFEBUS_FANOUT_DATABASE_URL: `postgresql://safebus_tracking_fanout:test@db.${projectRef}.supabase.co/postgres`,
+    SAFEBUS_FANOUT_COALESCE_MS: '3000',
+  };
+  assert.throws(() => fanoutConfig(env, { projectRef: null }));
+  assert.throws(() => fanoutConfig(env, { projectRef: 'deladookciebwvqojhkv' }));
+  assert.throws(() => fanoutConfig(env, { projectRef: 'ckrkfylsyihwouvesypm' }));
+  assert.equal(fanoutConfig(env, { projectRef }).coalesceMs, 3000);
+  assert.equal(fanoutConfig(env, { projectRef }).spreadRenewals, true);
+  const production = 'ckrkfylsyihwouvesypm';
+  assert.throws(() => fanoutConfig({
+    ...env,
+    SAFEBUS_FANOUT_TARGET: 'production',
+    SAFEBUS_FANOUT_SUPABASE_URL: `https://${production}.supabase.co`,
+    SAFEBUS_FANOUT_DATABASE_URL: `postgresql://safebus_tracking_fanout:test@db.${production}.supabase.co/postgres`,
+  }, { projectRef }), /cadence/);
+});
+
+test('database read counters include failed attempts and remain instance-local', async () => {
+  let count = 0;
+  const db = createFanoutDb({
+    pool: { query: async () => {
+      if (++count === 2) throw new Error('unavailable');
+      return { rows: [] };
+    } },
+    connectionString: 'postgresql://example.test/db',
+  });
+  await db.authorize('topic', {});
+  await assert.rejects(db.load('topic', {}));
+  await db.load('topic', {});
+  assert.equal(db.health().authorizationReads, 1);
+  assert.equal(db.health().snapshotReads, 2);
+});
 
 test('renewal sweeps start before the shortest supported authorization deadline', () => {
   assert.equal(renewalSweepIntervalMs(5000, 5000), 1250);
