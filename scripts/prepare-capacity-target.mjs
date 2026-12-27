@@ -1,69 +1,78 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import {
-  verifiedDatabaseClient,
-  assertReviewedCheckout,
-} from './lib/security-workflow-evidence.mjs';
-import { pgBackupEnvironment } from './lib/security-backup.mjs';
-import { calculateSchemaFingerprint } from './lib/schema-fingerprint.mjs';
+import { assertReviewedCheckout } from './lib/security-workflow-evidence.mjs';
 import {
   assertEnvironmentIdentity,
   registerEnvironmentIdentity,
 } from './lib/environment-identity.mjs';
 import { sha256 } from './lib/migrations.mjs';
 import {
-  hostedBindings,
-  schemaDumpArgs,
-  normalizeDump,
+  transferScope,
+  bundleName,
+  recipientPem,
+  unsealSnapshot,
+} from './lib/hosted-schema-transfer.mjs';
+import {
+  hostedTarget,
+  inspectPristineTarget,
+  pristineState,
+  verifyHostedRollback,
+} from './lib/hosted-schema-isolation.mjs';
+import {
   assertAppCatalog,
   collectBootstrapCatalog,
-  assertEmptyTarget,
   assertManagedDefaults,
   RESET_TARGET_DEFAULTS_SQL,
-  EMPTY_TARGET_SQL,
   EXTENSIONS,
   SOURCE_REF,
   HOSTED_REF,
   SOURCE_FINGERPRINT,
 } from './lib/capacity-bootstrap.mjs';
 
-let source,
-  target,
-  directory,
-  stage = 'preflight';
-let sourceConnected = false,
-  targetConnected = false;
+let target;
+let stage = 'verify-handoff';
 try {
-  assertReviewedCheckout(process.env.SAFEBUS_RELEASE_SHA);
-  if (
-    process.env.GITHUB_REF !== 'refs/heads/main' ||
-    process.env.SAFEBUS_CAPACITY_CONFIRM !== 'PREPARE_HOSTED_SCHEMA_ONLY' ||
-    !['rehearse', 'install'].includes(process.env.SAFEBUS_CAPACITY_MODE)
-  )
-    throw new Error('Protected reviewed workflow required.');
-  const binding = hostedBindings(
-    process.env.SAFEBUS_DATABASE_URL,
-    process.env.SAFEBUS_HOSTED_DATABASE_URL,
-  );
-  if (!/\b17\./.test(execFileSync('pg_dump', ['--version'], { encoding: 'utf8' })))
-    throw new Error('PostgreSQL 17 client required.');
-  source = verifiedDatabaseClient(
-    process.env.SAFEBUS_DATABASE_URL,
-    process.env.SAFEBUS_DATABASE_CA_CERT,
-    'safebus-capacity-schema-source',
-  );
-  target = verifiedDatabaseClient(
+  const scope = transferScope({
+    ...process.env,
+    SAFEBUS_CAPACITY_MODE: process.env.HOSTED_APPROVED_MODE,
+  });
+  assertReviewedCheckout(scope.revision);
+  const mode = process.env.SAFEBUS_CAPACITY_MODE;
+  if (mode !== 'rehearse' && !(mode === 'install' && scope.mode === 'install'))
+    throw Error('INVALID_OPERATION');
+  const handoff = path.join(process.env.RUNNER_TEMP, bundleName);
+  if ((await fs.stat(handoff)).size > 76000000) throw Error('OVERSIZE_ARTIFACT');
+  const { catalog: sourceCatalog, sql } = unsealSnapshot({
+    blob: await fs.readFile(handoff),
+    expectedDigest: process.env.HOSTED_SEALED_SHA256,
+    privateKey: process.env.SAFEBUS_HOSTED_SCHEMA_UNSEAL_V1,
+    recipient: await recipientPem(),
+    scope,
+  });
+  const committed = mode === 'install';
+  if (committed) {
+    const evidence = JSON.parse(
+      await fs.readFile('.safebus-release/capacity-bootstrap/rehearse.json', 'utf8'),
+    );
+    if (
+      evidence.committed !== false ||
+      evidence.rollbackVerified !== true ||
+      evidence.bundleDigest !== process.env.HOSTED_SEALED_SHA256 ||
+      evidence.releaseSha !== scope.revision ||
+      evidence.mode !== 'rehearse'
+    )
+      throw Error('REHEARSAL_EVIDENCE_REQUIRED');
+  }
+  stage = 'target-connect';
+  const destination = hostedTarget(
     process.env.SAFEBUS_HOSTED_DATABASE_URL,
     process.env.SAFEBUS_HOSTED_DATABASE_CA_CERT,
-    'safebus-capacity-schema-target',
   );
-  await source.connect();
-  sourceConnected = true;
+  target = destination.client;
   await target.connect();
-  targetConnected = true;
-  for (const client of [source, target]) {
+  const binding = destination.binding;
+  {
+    const client = target;
     if (
       !(
         await client.query(
@@ -79,39 +88,15 @@ try {
     )
       throw new Error('PostgreSQL 17 server required.');
   }
-  stage = 'source-snapshot';
-  await source.query('begin isolation level repeatable read read only');
-  await source.query(
-    "set local statement_timeout='30s'; set local lock_timeout='2s'; set local idle_in_transaction_session_timeout='12min'",
-  );
-  await assertEnvironmentIdentity(source, binding.source);
-  if ((await calculateSchemaFingerprint(source)) !== SOURCE_FINGERPRINT)
-    throw new Error('Production schema changed; review a new baseline.');
-  const sourceCatalog = await collectBootstrapCatalog(source);
-  const snapshot = (await source.query('select pg_export_snapshot() as id')).rows[0].id;
-  directory = await fs.mkdtemp(path.join(os.tmpdir(), 'safebus-capacity-'));
-  await fs.chmod(directory, 0o700);
-  const caPath = path.join(directory, 'source-ca.pem');
-  await fs.writeFile(caPath, process.env.SAFEBUS_DATABASE_CA_CERT, { mode: 0o600 });
-  stage = 'schema-export';
-  const sql = normalizeDump(
-    execFileSync('pg_dump', schemaDumpArgs(snapshot), {
-      env: pgBackupEnvironment(process.env.SAFEBUS_DATABASE_URL, caPath),
-      encoding: 'utf8',
-      maxBuffer: 20_000_000,
-      timeout: 120000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }),
-  );
-  // Read only native dump. No archive, SQL, provider credentials or row data is
-  // uploaded as an artifact or printed. PostgreSQL executes this in one target
-  // transaction; catalog mismatches cause rollback before any commit.
   stage = 'target-empty';
+  const before = await pristineState(target);
+  if (before !== process.env.HOSTED_EMPTY_BASELINE) throw Error('DRIFT_SINCE_APPROVAL');
   await target.query('begin');
   await target.query(
-    "set local statement_timeout='120s'; set local lock_timeout='2s'; set local idle_in_transaction_session_timeout='5min'",
+    "set local statement_timeout='120s'; set local lock_timeout='2s'; set local idle_in_transaction_session_timeout='5min';set local search_path='pg_catalog'",
   );
-  assertEmptyTarget((await target.query(EMPTY_TARGET_SQL)).rows[0]);
+  if (before !== (await inspectPristineTarget(target))) throw Error('CONCURRENT_TARGET_CHANGE');
+  await target.query('set local search_path to public, extensions');
   for (const [name, schema, version] of EXTENSIONS) {
     const available = await target.query(
       'select installed from pg_available_extension_versions where name=$1 and version=$2',
@@ -132,12 +117,6 @@ try {
   assertManagedDefaults(sourceCatalog, await collectBootstrapCatalog(target));
   await target.query(RESET_TARGET_DEFAULTS_SQL);
   stage = 'target-schema';
-  if (
-    /https?:\/\/[^\s'"<>]+\.(?:supabase\.co|netlify\.app)|postgres(?:ql)?:\/\/|sb_secret_|-----BEGIN [^\n]+PRIVATE KEY-----/i.test(
-      sql,
-    )
-  )
-    throw Error('Review hard-coded delivery or credentials in schema.');
   await target.query(sql);
   stage = 'catalog-verification';
   const appDigest = assertAppCatalog(sourceCatalog, await collectBootstrapCatalog(target));
@@ -152,22 +131,25 @@ try {
     if (access.rows[0].allowed) throw new Error('Target schema quarantine failed.');
   }
   assertAppCatalog(sourceCatalog, await collectBootstrapCatalog(target), true);
-  await registerEnvironmentIdentity(target, binding.target, process.env.SAFEBUS_RELEASE_SHA);
-  await assertEnvironmentIdentity(target, binding.target);
-  // Data API must remain disabled at the project level until its separate
-  // security/configuration review. No cron jobs or delivery credentials are copied.
-  const committed = process.env.SAFEBUS_CAPACITY_MODE === 'install';
-  await target.query(committed ? 'commit' : 'rollback');
+  await registerEnvironmentIdentity(target, binding, process.env.SAFEBUS_RELEASE_SHA);
+  await assertEnvironmentIdentity(target, binding);
+  // Keep the API closed even during a separately authorized installation.
+  stage = committed ? 'install' : 'verify-rollback';
   if (committed) {
+    await target.query('commit');
     await target.query('begin transaction read only');
     assertAppCatalog(sourceCatalog, await collectBootstrapCatalog(target), true);
-    await assertEnvironmentIdentity(target, binding.target);
+    await assertEnvironmentIdentity(target, binding);
     await target.query('rollback');
-  } else assertEmptyTarget((await target.query(EMPTY_TARGET_SQL)).rows[0]);
-  await source.query('rollback');
+  } else {
+    await verifyHostedRollback(target, before);
+  }
   await fs.mkdir('.safebus-release/capacity-bootstrap', { recursive: true });
   const evidence = {
-    version: 1,
+    version: 2,
+    baselineDigest: before,
+    bundleDigest: process.env.HOSTED_SEALED_SHA256,
+    rollbackVerified: !committed,
     createdAt: new Date().toISOString(),
     sourceRef: SOURCE_REF,
     targetRef: HOSTED_REF,
@@ -239,14 +221,8 @@ try {
   );
   process.exitCode = 1;
 } finally {
-  for (const [client, connected] of [
-    [target, targetConnected],
-    [source, sourceConnected],
-  ]) {
-    if (client && connected) {
-      await client.query('rollback').catch(() => {});
-      await client.end().catch(() => {});
-    }
+  if (target) {
+    await target.query('rollback').catch(() => {});
+    await target.end().catch(() => {});
   }
-  if (directory) await fs.rm(directory, { recursive: true, force: true });
 }

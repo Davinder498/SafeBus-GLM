@@ -21,14 +21,24 @@ export const EXTENSIONS = [
   ['pg_net', 'extensions', '0.20.4'],
 ];
 
+export function assertSessionEndpoint(value, ref) {
+  const url = new URL(value);
+  if (url.pathname !== '/postgres' || (url.port || '5432') !== '5432' || url.search || url.hash)
+    throw new Error('Use a query-free direct/session postgres URL on port 5432.');
+  if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw Error('Invalid protocol');
+  if (!url.password) throw new Error('Database credential is missing.');
+  const direct =
+    url.hostname === 'db.' + ref + '.supabase.co' &&
+    decodeURIComponent(url.username) === 'postgres';
+  const session =
+    url.hostname.endsWith('.pooler.supabase.com') &&
+    decodeURIComponent(url.username) === 'postgres.' + ref;
+  if (!direct && !session) throw new Error('Unreviewed database endpoint.');
+}
+
 function bindSchemaTargets(sourceUrl, targetUrl, targetRef) {
-  for (const value of [sourceUrl, targetUrl]) {
-    const url = new URL(value);
-    if (url.pathname !== '/postgres' || (url.port || '5432') !== '5432' || url.search || url.hash)
-      throw new Error('Use a query-free direct/session postgres URL on port 5432.');
-    if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw Error('Invalid protocol');
-    if (!url.password) throw new Error('Database credential is missing.');
-  }
+  assertSessionEndpoint(sourceUrl, SOURCE_REF);
+  assertSessionEndpoint(targetUrl, targetRef);
   return {
     source: createEnvironmentBinding({
       environment: 'production',
@@ -196,13 +206,38 @@ export const EMPTY_TARGET_SQL = `select
   (select count(*)::integer from auth.users) as users,
   (select count(*)::integer from storage.objects) as objects,
   (select count(*)::integer from storage.buckets) as buckets,
-  (select count(*)::integer from vault.secrets) as secrets`;
+  (select count(*)::integer from vault.secrets) as secrets,
+  (select count(*)::integer from pg_type t join pg_namespace n on n.oid=t.typnamespace
+    where n.nspname in ('public','safebus_private','safebus_release')) as types,
+  (select count(*)::integer from pg_namespace where nspname in ('safebus_private','safebus_release')) as reserved_schemas,
+  (select count(*)::integer from pg_foreign_server) as foreign_servers,
+  (select count(*)::integer from pg_publication_tables
+    where schemaname in ('public','safebus_private','safebus_release')) as publications,
+  (select count(*)::integer from pg_trigger t join pg_proc p on t.tgfoid=p.oid
+    join pg_namespace n on n.oid=p.pronamespace
+    where not t.tgisinternal and n.nspname in ('supabase_functions','net','public','safebus_private','safebus_release')) as hooks,
+  (select count(*)::integer from pg_extension where extname in ('pg_cron','pg_net')) as delivery_extensions,
+  (select count(*)::integer from pg_extension where extname in ('postgis','btree_gist')) as app_extensions,
+  (to_regclass('cron.job') is not null or to_regclass('net.http_request_queue') is not null)::integer as job_queues`;
 export function assertEmptyTarget(row) {
   if (
     !row ||
-    !['relations', 'routines', 'users', 'objects', 'buckets', 'secrets'].every(
-      (key) => row[key] === 0,
-    )
+    ![
+      'relations',
+      'routines',
+      'users',
+      'objects',
+      'buckets',
+      'secrets',
+      'types',
+      'reserved_schemas',
+      'foreign_servers',
+      'publications',
+      'hooks',
+      'delivery_extensions',
+      'app_extensions',
+      'job_queues',
+    ].every((key) => row[key] === 0)
   )
     throw new Error('Target is not empty; never reset or overwrite it.');
 }

@@ -11,6 +11,11 @@ on:
         type: choice
         options: [rehearse, install]
         default: rehearse
+      isolation_review:
+        description: Confirm new project only — Data API and public/anonymous signup off; no delivery providers or schedules
+        required: true
+        type: boolean
+        default: false
       confirmation:
         description: Type PREPARE_HOSTED_SCHEMA_ONLY
         required: true
@@ -23,63 +28,75 @@ concurrency:
 
 jobs:
   validate:
-    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'PREPARE_HOSTED_SCHEMA_ONLY'
+    if: github.ref == 'refs/heads/main' && inputs.isolation_review && inputs.confirmation == 'PREPARE_HOSTED_SCHEMA_ONLY'
     uses: ./.github/workflows/validate-security-install.yml
     with:
       git_ref: ${{ inputs.git_ref }}
 
   isolation:
     needs: validate
+    timeout-minutes: 8
+    outputs:
+      empty_baseline: ${{ steps.preflight.outputs.empty_baseline }}
     runs-on: ubuntu-latest
     environment: hosted-capacity
     steps:
-      - name: Require isolation attestation for the exact reviewed revision
+      - name: Verify independent isolation attestation for the exact reviewed revision
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_SHA: ${{ inputs.git_ref }}
-        run: test "$GITHUB_SHA" = "$REQUESTED_SHA"
+        run: |
+          test "$GITHUB_SHA" = "$REQUESTED_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REQUESTED_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
-          cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Check pinned project, TLS and emptiness without writing
+      - name: Check hosted identity, pristine state, isolation and key pair
+        id: preflight
         env:
           SAFEBUS_HOSTED_DATABASE_URL: ${{ secrets.SAFEBUS_HOSTED_DATABASE_URL }}
           SAFEBUS_HOSTED_DATABASE_CA_CERT: ${{ vars.SAFEBUS_HOSTED_DATABASE_CA_CERT }}
+          SAFEBUS_HOSTED_SCHEMA_UNSEAL_V1: ${{ secrets.SAFEBUS_HOSTED_SCHEMA_UNSEAL_V1 }}
         run: node scripts/check-hosted-target.mjs
 
-  # The production job requires a separately protected destination binding;
-  # the isolation job never exports its secrets across environments.
-  prepare:
+  export-schema:
     needs: isolation
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
+    outputs:
+      sealed_sha256: ${{ steps.seal.outputs.sealed_sha256 }}
+      artifact_id: ${{ steps.handoff.outputs.artifact-id }}
     env:
       CI: true
+      SAFEBUS_CAPACITY_MODE: ${{ inputs.mode }}
       SAFEBUS_CAPACITY_CONFIRM: ${{ inputs.confirmation }}
       SAFEBUS_RELEASE_SHA: ${{ inputs.git_ref }}
     steps:
       - name: Validate SHA before checkout
         env:
+          GH_TOKEN: ${{ github.token }}
           REQUESTED_SHA: ${{ inputs.git_ref }}
         run: |
           [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$REQUESTED_SHA" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REQUESTED_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.git_ref }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
-          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Install native PostgreSQL 17 tools without Docker
         run: |
@@ -90,21 +107,81 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y postgresql-client-17
           echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+      - name: Read the approved schema in one read-only snapshot and seal it
+        id: seal
+        env:
+          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
+          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
+        run: node scripts/export-hosted-schema.mjs
+      - name: Transfer only sealed application definitions, never a directory
+        id: handoff
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sealed-hosted-schema-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hosted-schema.sealed
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  prepare:
+    needs: [isolation, export-schema]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: hosted-capacity
+    env:
+      CI: true
+      HOSTED_EMPTY_BASELINE: ${{ needs.isolation.outputs.empty_baseline }}
+      HOSTED_SEALED_SHA256: ${{ needs.export-schema.outputs.sealed_sha256 }}
+      SAFEBUS_CAPACITY_MODE: ${{ inputs.mode }}
+      SAFEBUS_CAPACITY_CONFIRM: ${{ inputs.confirmation }}
+      SAFEBUS_RELEASE_SHA: ${{ inputs.git_ref }}
+    steps:
+      - name: Validate SHA before checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SHA: ${{ inputs.git_ref }}
+        run: |
+          [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$REQUESTED_SHA" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REQUESTED_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.git_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - name: Reject missing preflight or export outputs before download
+        env:
+          TRANSFER_ID: ${{ needs.export-schema.outputs.artifact_id }}
+        run: |
+          [[ "$TRANSFER_ID" =~ ^[0-9]+$ ]]
+          [[ "$HOSTED_SEALED_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$HOSTED_EMPTY_BASELINE" =~ ^[a-f0-9]{64}$ ]]
+      - name: Download only this run's immutable sealed output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.export-schema.outputs.artifact_id }}
+          path: ${{ runner.temp }}
+          merge-multiple: true
       - name: Rehearse schema import and verify rollback
         env:
-          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
-          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
           SAFEBUS_HOSTED_DATABASE_URL: ${{ secrets.SAFEBUS_HOSTED_DATABASE_URL }}
           SAFEBUS_HOSTED_DATABASE_CA_CERT: ${{ vars.SAFEBUS_HOSTED_DATABASE_CA_CERT }}
+          SAFEBUS_HOSTED_SCHEMA_UNSEAL_V1: ${{ secrets.SAFEBUS_HOSTED_SCHEMA_UNSEAL_V1 }}
+          HOSTED_APPROVED_MODE: ${{ inputs.mode }}
           SAFEBUS_CAPACITY_MODE: rehearse
         run: node scripts/prepare-capacity-target.mjs
-      - name: Install only after successful rehearsal
+      - name: Install only after a matching rollback and separate explicit install request
         if: inputs.mode == 'install'
         env:
-          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
-          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
           SAFEBUS_HOSTED_DATABASE_URL: ${{ secrets.SAFEBUS_HOSTED_DATABASE_URL }}
           SAFEBUS_HOSTED_DATABASE_CA_CERT: ${{ vars.SAFEBUS_HOSTED_DATABASE_CA_CERT }}
+          SAFEBUS_HOSTED_SCHEMA_UNSEAL_V1: ${{ secrets.SAFEBUS_HOSTED_SCHEMA_UNSEAL_V1 }}
+          HOSTED_APPROVED_MODE: ${{ inputs.mode }}
           SAFEBUS_CAPACITY_MODE: install
         run: node scripts/prepare-capacity-target.mjs
       - name: Retain hashes and scope evidence only
@@ -112,5 +189,26 @@ jobs:
         with:
           name: capacity-schema-${{ github.run_id }}
           path: .safebus-release/capacity-bootstrap/*.json
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: error
+
+  discard-transfer:
+    needs: [export-schema, prepare]
+    if: always() && needs.export-schema.outputs.artifact_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Remove only this run's ciphertext; leave hash evidence untouched
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.export-schema.outputs.artifact_id }}
+        run: |
+          set -eu
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          artifact="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+          test "$(gh api "$artifact" --jq .workflow_run.id)" = "$GITHUB_RUN_ID"
+          test "$(gh api "$artifact" --jq .name)" = "sealed-hosted-schema-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh api -X DELETE "$artifact" --silent

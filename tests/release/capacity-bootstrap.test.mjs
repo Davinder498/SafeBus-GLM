@@ -46,7 +46,22 @@ test('normalization removes only native guards, existing public schema and timeo
   assert.throws(() => normalizeDump('small'));
 });
 test('existing data, schema, users or secrets block provisioning instead of being erased', () => {
-  const empty = { relations: 0, routines: 0, users: 0, objects: 0, buckets: 0, secrets: 0 };
+  const empty = {
+    relations: 0,
+    routines: 0,
+    users: 0,
+    objects: 0,
+    buckets: 0,
+    secrets: 0,
+    types: 0,
+    reserved_schemas: 0,
+    foreign_servers: 0,
+    publications: 0,
+    hooks: 0,
+    delivery_extensions: 0,
+    app_extensions: 0,
+    job_queues: 0,
+  };
   assert.doesNotThrow(() => assertEmptyTarget(empty));
   for (const key of Object.keys(empty))
     assert.throws(() => assertEmptyTarget({ ...empty, [key]: 1 }));
@@ -88,7 +103,9 @@ test('catalog verification checks policies and privileges and does not confuse e
   assert.doesNotThrow(() => assertAppCatalog(source, provider));
 });
 test('workflow protects credentials and reports bootstrap separately from load qualification', async () => {
-  const workflow = await fs.readFile('.github/workflows/prepare-capacity-target.yml', 'utf8');
+  const workflow = (
+    await fs.readFile('.github/workflows/prepare-capacity-target.yml', 'utf8')
+  ).replaceAll('\r', '');
   assert.match(workflow, /environment: production/);
   assert.match(
     workflow,
@@ -96,10 +113,48 @@ test('workflow protects credentials and reports bootstrap separately from load q
   );
   assert.match(workflow, /SAFEBUS_CAPACITY_MODE: rehearse/);
   const script = await fs.readFile('scripts/prepare-capacity-target.mjs', 'utf8');
-  assert.match(script, /begin isolation level repeatable read read only/);
+  const exporter = await fs.readFile('scripts/export-hosted-schema.mjs', 'utf8');
+  const getJob = (job, after) => {
+    const start = workflow.indexOf('\n  ' + job + ':\n');
+    const end = after ? workflow.indexOf('\n  ' + after + ':\n', start + 1) : workflow.length;
+    assert.ok(start >= 0 && end > start);
+    return workflow.slice(start, end);
+  };
+  const isolation = getJob('isolation', 'export-schema');
+  const source = getJob('export-schema', 'prepare');
+  const target = getJob('prepare', 'discard-transfer');
+  for (const stage of [isolation, target]) {
+    assert.match(stage, /environment: hosted-capacity/);
+    assert.doesNotMatch(stage, /secrets[.]\w+?(?<!_HOSTED)_DATABASE_URL/);
+    assert.match(stage, /secrets[.]\w+_HOSTED_SCHEMA_UNSEAL_V1/);
+    assert.match(stage, /secrets[.]\w+_HOSTED_DATABASE_URL/);
+  }
+  assert.match(source, /environment: production/);
+  assert.doesNotMatch(source, /_HOSTED_DATABASE_|_UNSEAL_|_CAPACITY_DATABASE_/);
+  assert.match(source, /secrets[.]\w+_DATABASE_URL/);
+  assert.match(source, /retention-days: 1/);
+  assert.match(source, /path: .*runner.temp.*\/hosted-schema.sealed/);
+  assert.match(target, /needs: \[isolation, export-schema\]/);
+  assert.match(target, /artifact-ids: .*needs.export-schema.outputs.artifact_id/);
+  assert.match(target, /needs.export-schema.outputs.sealed_sha256/);
+  assert.match(target, /needs.isolation.outputs.empty_baseline/);
+  assert.match(target, /if: inputs.mode == 'install'/);
+  assert.match(getJob('discard-transfer'), /always\(\).*artifact_id/);
+  assert.match(getJob('discard-transfer'), /gh api -X DELETE/);
+  assert.match(exporter, /begin isolation level repeatable read read only/);
+  assert.match(exporter, /schemaDumpArgs\(snapshot\)/);
+  assert.match(exporter, /calculateSchemaFingerprint\(source\).*SOURCE_FINGERPRINT/);
+  assert.doesNotMatch(exporter, /HOSTED_DATABASE_|_UNSEAL_|target.query/);
+  assert.doesNotMatch(script, /process.env.\w+(?<!HOSTED)_DATABASE_URL|pg_dump|source.query/);
   assert.match(script, /assertAppCatalog\(sourceCatalog/);
   assert.match(script, /applicationReady: false|applicationReady:false/);
-  assert.ok(script.indexOf('assertEmptyTarget') < script.indexOf('await target.query(sql)'));
+  assert.ok(
+    script.indexOf('inspectPristineTarget(target)') >= 0 &&
+      script.indexOf('inspectPristineTarget(target)') < script.indexOf('await target.query(sql)'),
+  );
+  assert.ok(script.indexOf('unsealSnapshot(') < script.indexOf('await target.connect('));
+  assert.match(script, /verifyHostedRollback\(target,\s*before\)/);
+  assert.match(script, /evidence.rollbackVerified\s*!==\s*true/);
 });
 
 test('quarantine permits only the reviewed schema USAGE removals', () => {

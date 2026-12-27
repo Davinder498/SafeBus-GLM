@@ -42,16 +42,31 @@ Do not attribute a local TCP error to a hosted database or Auth.
 
 ## Schema, secrets and isolation
 
-- Only a reviewed current main SHA may use the manual schema preparation action.
-  The isolation job uses the **hosted-capacity** environment, new database URL
-  secret and CA variable, and checks target identity and emptiness. This is
-  separate from the production environment's protected schema-only read.
-  Environment secrets do **not** propagate between jobs. Do not copy production
-  secrets into the test environment or repoint Recovery credentials.
-- The production protected import job needs its own authorized binding for the
-  new destination. It must stop if that binding or the latest reviewed source
-  fingerprint is unavailable. No migration replay, reset or restore to a
-  non-empty target. Inspect the summary and rehearsal rollback separately.
+- Use **Prepare isolated hosted capacity schema** on the reviewed current main
+  SHA, with `mode=rehearse` and confirmation `PREPARE_HOSTED_SCHEMA_ONLY`. Only
+  attest isolation after checking the new project's provider settings below.
+  The independent hosted reviewer must confirm these again before preflight.
+  The workflow cannot infer dashboard settings from an empty database.
+- The first **hosted-capacity** job checks the pinned project, verified TLS,
+  database emptiness, provider hooks and the dedicated test key pair. The
+  **production** job only reads the pinned application schema in a consistent
+  snapshot. It cannot access the test URL or private key. Do not copy secrets
+  between environments, reuse Recovery credentials or change review protections.
+- The repository contains only the public recipient. Keep the matching private
+  key in the hosted-capacity environment secret `SAFEBUS_HOSTED_SCHEMA_UNSEAL_V1`.
+  A key change requires a reviewed replacement public key and corresponding
+  hosted-only secret. No key or database URL is an input or artifact.
+- The public workflow transfers one encrypted schema artifact. Anyone may
+  download its ciphertext while it exists. The cleanup job checks the run,
+  attempt and artifact identity before deleting it; if interrupted, check for
+  remaining ciphertext (one-day retention). Never attach plaintext SQL or logs
+  containing definitions. A retry requires a fresh dispatch, not an old export.
+- The second **hosted-capacity** review gates decryption. Reject changes to the
+  revision, dispatch, attempt, mode, digest, project, source fingerprint or
+  empty baseline. Restore only into the pristine pinned target, compare catalogs,
+  quarantine access, roll back and compare a fresh read-only fingerprint.
+  Verify the rehearsal evidence says `committed: false` and `rollbackVerified: true`.
+  No reset, migration replay, installation or load run is authorized by rehearsal.
 - Leave Data API and signup off. Verify the provider settings, mail, scheduled
   tasks, hooks, external destinations and RLS. Use a test-only delivery sink.
   A clean schema, a project name or passing TLS check does not establish isolation.
