@@ -326,6 +326,31 @@ test('sweeps renew viewers proactively and keep individual revocations isolated'
   core.close();
 });
 
+test('test capacity renewals are distributed before the original grant deadline', async () => {
+  const clock = manualClock();
+  const checks = [];
+  const core = createFanoutCore({
+    coalesceMs: 1000,
+    revalidateMs: 10000,
+    spreadRenewals: true,
+    now: clock.now,
+    timers: clock.timers,
+    authorize: async (_topic, viewer) => { checks.push(viewer.sub); return {}; },
+    load: async () => ({ version: 1 }),
+    onDeliver: () => true,
+  });
+  for (let index = 0; index < 50; index++)
+    await core.addSubscriber({ topic: TOPIC, claims: { ...claims, sub: `viewer-${index}` } });
+  checks.length = 0;
+  await clock.advance(3000);
+  await core.sweepExpired();
+  assert.ok(checks.length > 0 && checks.length < 50);
+  await clock.advance(2000);
+  await core.sweepExpired();
+  assert.equal(checks.length, 50);
+  core.close();
+});
+
 test('stalled reauthorization is bounded across overlapping sweeps and late results', async () => {
   const clock = manualClock();
   let hold = false;

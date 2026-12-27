@@ -57,7 +57,7 @@ public final class DriverTrackingService extends Service implements LocationList
     private volatile boolean destroyed;
     private static final String RETRY_NOT_BEFORE = "upload_retry_not_before";
     private long lastCapturedAt;
-    private static final long LOCATION_PING_INTERVAL_MS = TrackingCadence.ACTIVE_TRIP_INTERVAL_MS;
+    private static final long LOCATION_PING_INTERVAL_MS = TrackingCadence.intervalMs();
 
     @Override
     public void onCreate() {

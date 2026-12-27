@@ -1,5 +1,6 @@
 package com.safebusalberta.app.tracking;
 
+import com.safebusalberta.app.BuildConfig;
 import org.junit.Test;
 import java.util.ArrayDeque;
 import static org.junit.Assert.*;
@@ -8,7 +9,10 @@ public final class TrackingQueueRecoveryTest {
     private static final boolean RECEIVER = TrackingUploadRoute.CURRENT == TrackingUploadRoute.RECOVERY_BATCH;
     private static final String PRODUCTION = "https://ckrkfylsyihwouvesypm.supabase.co";
     private static final String RECOVERY = "https://deladookciebwvqojhkv.supabase.co";
-    private static final String ENDPOINT = RECEIVER ? RECOVERY : PRODUCTION;
+    private static final boolean CAPACITY = TrackingUploadRoute.CURRENT == TrackingUploadRoute.HOSTED_CAPACITY;
+    private static final String ENDPOINT = CAPACITY
+        ? "https://" + BuildConfig.HOSTED_CAPACITY_PROJECT_REF + ".supabase.co"
+        : RECEIVER ? RECOVERY : PRODUCTION;
 
     @Test public void eachBuildRouteBindsLocationToItsOwnAuthProject() {
         assertEquals(PRODUCTION + "/rest/v1/rpc/ingest_driver_location_event",
@@ -20,6 +24,10 @@ public final class TrackingQueueRecoveryTest {
         assertThrows(IllegalArgumentException.class, () -> TrackingUploadRoute.RPC.locationUrl(RECOVERY));
         assertThrows(IllegalArgumentException.class, () -> TrackingUploadRoute.BUSSAFE_BATCH.locationUrl(RECOVERY));
         assertThrows(IllegalArgumentException.class, () -> TrackingUploadRoute.RECOVERY_BATCH.locationUrl(PRODUCTION));
+        assertThrows(IllegalArgumentException.class, () -> TrackingUploadRoute.HOSTED_CAPACITY.locationUrl(PRODUCTION));
+        assertThrows(IllegalArgumentException.class, () -> TrackingUploadRoute.HOSTED_CAPACITY.locationUrl(RECOVERY));
+        if (CAPACITY) assertEquals(ENDPOINT + "/rest/v1/rpc/ingest_driver_location_event",
+            TrackingUploadRoute.HOSTED_CAPACITY.locationUrl(ENDPOINT));
         assertThrows(IllegalArgumentException.class, () -> TrackingUploadRoute.select("https://other.invalid"));
     }
 

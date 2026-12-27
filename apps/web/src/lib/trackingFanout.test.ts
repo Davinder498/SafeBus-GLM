@@ -235,37 +235,41 @@ describe('stream transport', () => {
     );
   });
 
-  it('stops without retrying when the server denies the subscription', async () => {
-    const fetchImpl = vi.fn(async () => new Response('', { status: 403 }));
+  it.each([401, 403])('blocks cached data when the server returns %s', async (status) => {
+    const fetchImpl = vi.fn(async () => new Response('', { status }));
     const states: string[] = [];
+    const fallback = vi.fn();
     await runTrackingFanout({
       topics: [topic],
       getAccessToken: async () => 'secret-token',
       handlers: {
         onSnapshot: () => {},
         onState: (state) => states.push(state),
-        onFallback: () => {},
+        onFallback: fallback,
       },
       signal: new AbortController().signal,
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(states.at(-1)).toBe('unavailable');
+    expect(fallback).toHaveBeenCalledWith('unauthorized');
   });
 
   it('falls back when no session token is available', async () => {
     const states: string[] = [];
+    const fallback = vi.fn();
     await runTrackingFanout({
       topics: [topic],
       getAccessToken: async () => null,
       handlers: {
         onSnapshot: () => {},
         onState: (state) => states.push(state),
-        onFallback: () => {},
+        onFallback: fallback,
       },
       signal: new AbortController().signal,
       fetchImpl: vi.fn() as unknown as typeof fetch,
     });
     expect(states).toEqual(['connecting', 'unavailable']);
+    expect(fallback).toHaveBeenCalledWith('unauthorized');
   });
 });

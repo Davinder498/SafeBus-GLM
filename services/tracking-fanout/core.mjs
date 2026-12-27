@@ -58,6 +58,7 @@ export function createFanoutCore({
   snapshotCacheMs = 1000,
   reauthorizationConcurrency = 4,
   reauthorizationTimeoutMs = 3000,
+  spreadRenewals = false,
   now = Date.now,
   load,
   authorize,
@@ -400,6 +401,9 @@ export function createFanoutCore({
       onClose: typeof onClose === 'function' ? onClose : null,
       busNumber: grant.busNumber ?? snapshot.busNumber ?? null,
       authorizedAt: grantStartedAt,
+      renewalOffset: spreadRenewals
+        ? topicJitterMs(`${topic}:${claims.sub}:${nextId}`, revalidateMs * 5 / 4)
+        : 0,
       lastDeliveredVersion: Number.isSafeInteger(sinceVersion) ? sinceVersion : 0,
       lastDeliveredKey: null,
       drops: 0,
@@ -458,7 +462,9 @@ export function createFanoutCore({
     if (sweepInProgress) return sweepInProgress;
     const due = [...subscribers.values()]
       .filter(
-        (subscriber) => !subscriber.closed && now() - subscriber.authorizedAt >= revalidateMs / 2,
+        (subscriber) => !subscriber.closed &&
+          now() - subscriber.authorizedAt >= revalidateMs / 4 +
+            (spreadRenewals ? subscriber.renewalOffset : revalidateMs / 4),
       )
       .sort(
         (a, b) =>

@@ -1,9 +1,17 @@
+import { readFileSync } from 'node:fs';
 import { createEnvironmentBinding } from './environment-identity.mjs';
 import { sha256 } from './migrations.mjs';
 import { collectSchemaCatalog } from './schema-fingerprint.mjs';
 
 export const SOURCE_REF = 'ckrkfylsyihwouvesypm';
 export const TARGET_REF = 'deladookciebwvqojhkv';
+// TARGET_REF is retained only for the legacy Recovery helpers. Never use it for a hosted run.
+export const HOSTED_REF = JSON.parse(
+  readFileSync(new URL('../../config/hosted-capacity.json', import.meta.url), 'utf8'),
+).projectRef;
+if (HOSTED_REF !== 'wjdigqbyeacjprdoiikw' || [SOURCE_REF, TARGET_REF].includes(HOSTED_REF))
+  throw Error('Unreviewed capacity project');
+
 export const SOURCE_FINGERPRINT =
   '502e5769df192afe246c8c5d793839efd66052311a9555e5f7c904fc01d82857';
 export const EXTENSIONS = [
@@ -13,11 +21,12 @@ export const EXTENSIONS = [
   ['pg_net', 'extensions', '0.20.4'],
 ];
 
-export function bootstrapBindings(sourceUrl, targetUrl) {
+function bindSchemaTargets(sourceUrl, targetUrl, targetRef) {
   for (const value of [sourceUrl, targetUrl]) {
     const url = new URL(value);
     if (url.pathname !== '/postgres' || (url.port || '5432') !== '5432' || url.search || url.hash)
       throw new Error('Use a query-free direct/session postgres URL on port 5432.');
+    if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw Error('Invalid protocol');
     if (!url.password) throw new Error('Database credential is missing.');
   }
   return {
@@ -29,9 +38,17 @@ export function bootstrapBindings(sourceUrl, targetUrl) {
     target: createEnvironmentBinding({
       environment: 'staging',
       databaseUrl: targetUrl,
-      supabaseUrl: `https://${TARGET_REF}.supabase.co`,
+      supabaseUrl: `https://${targetRef}.supabase.co`,
     }),
   };
+}
+
+export function bootstrapBindings(sourceUrl, targetUrl) {
+  return bindSchemaTargets(sourceUrl, targetUrl, TARGET_REF);
+}
+
+export function hostedBindings(sourceUrl, targetUrl) {
+  return bindSchemaTargets(sourceUrl, targetUrl, HOSTED_REF);
 }
 
 // No provider schemas, role changes, current sequence values, data, jobs or secrets

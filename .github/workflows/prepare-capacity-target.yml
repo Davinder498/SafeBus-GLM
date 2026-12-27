@@ -1,4 +1,4 @@
-name: Prepare isolated recovery capacity schema
+name: Prepare isolated hosted capacity schema
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
         options: [rehearse, install]
         default: rehearse
       confirmation:
-        description: Type PREPARE_RECOVERY_SCHEMA_ONLY
+        description: Type PREPARE_HOSTED_SCHEMA_ONLY
         required: true
 
 permissions:
@@ -23,13 +23,40 @@ concurrency:
 
 jobs:
   validate:
-    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'PREPARE_RECOVERY_SCHEMA_ONLY'
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'PREPARE_HOSTED_SCHEMA_ONLY'
     uses: ./.github/workflows/validate-security-install.yml
     with:
       git_ref: ${{ inputs.git_ref }}
 
-  prepare:
+  isolation:
     needs: validate
+    runs-on: ubuntu-latest
+    environment: hosted-capacity
+    steps:
+      - name: Require isolation attestation for the exact reviewed revision
+        env:
+          REQUESTED_SHA: ${{ inputs.git_ref }}
+        run: test "$GITHUB_SHA" = "$REQUESTED_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check pinned project, TLS and emptiness without writing
+        env:
+          SAFEBUS_HOSTED_DATABASE_URL: ${{ secrets.SAFEBUS_HOSTED_DATABASE_URL }}
+          SAFEBUS_HOSTED_DATABASE_CA_CERT: ${{ vars.SAFEBUS_HOSTED_DATABASE_CA_CERT }}
+        run: node scripts/check-hosted-target.mjs
+
+  # The production job requires a separately protected destination binding;
+  # the isolation job never exports its secrets across environments.
+  prepare:
+    needs: isolation
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
@@ -67,8 +94,8 @@ jobs:
         env:
           SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
           SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
-          SAFEBUS_CAPACITY_DATABASE_URL: ${{ secrets.SAFEBUS_CAPACITY_DATABASE_URL }}
-          SAFEBUS_CAPACITY_DATABASE_CA_CERT: ${{ vars.SAFEBUS_CAPACITY_DATABASE_CA_CERT }}
+          SAFEBUS_HOSTED_DATABASE_URL: ${{ secrets.SAFEBUS_HOSTED_DATABASE_URL }}
+          SAFEBUS_HOSTED_DATABASE_CA_CERT: ${{ vars.SAFEBUS_HOSTED_DATABASE_CA_CERT }}
           SAFEBUS_CAPACITY_MODE: rehearse
         run: node scripts/prepare-capacity-target.mjs
       - name: Install only after successful rehearsal
@@ -76,8 +103,8 @@ jobs:
         env:
           SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
           SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
-          SAFEBUS_CAPACITY_DATABASE_URL: ${{ secrets.SAFEBUS_CAPACITY_DATABASE_URL }}
-          SAFEBUS_CAPACITY_DATABASE_CA_CERT: ${{ vars.SAFEBUS_CAPACITY_DATABASE_CA_CERT }}
+          SAFEBUS_HOSTED_DATABASE_URL: ${{ secrets.SAFEBUS_HOSTED_DATABASE_URL }}
+          SAFEBUS_HOSTED_DATABASE_CA_CERT: ${{ vars.SAFEBUS_HOSTED_DATABASE_CA_CERT }}
           SAFEBUS_CAPACITY_MODE: install
         run: node scripts/prepare-capacity-target.mjs
       - name: Retain hashes and scope evidence only

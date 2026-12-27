@@ -14,7 +14,7 @@ import {
 } from './lib/environment-identity.mjs';
 import { sha256 } from './lib/migrations.mjs';
 import {
-  bootstrapBindings,
+  hostedBindings,
   schemaDumpArgs,
   normalizeDump,
   assertAppCatalog,
@@ -25,7 +25,7 @@ import {
   EMPTY_TARGET_SQL,
   EXTENSIONS,
   SOURCE_REF,
-  TARGET_REF,
+  HOSTED_REF,
   SOURCE_FINGERPRINT,
 } from './lib/capacity-bootstrap.mjs';
 
@@ -39,13 +39,13 @@ try {
   assertReviewedCheckout(process.env.SAFEBUS_RELEASE_SHA);
   if (
     process.env.GITHUB_REF !== 'refs/heads/main' ||
-    process.env.SAFEBUS_CAPACITY_CONFIRM !== 'PREPARE_RECOVERY_SCHEMA_ONLY' ||
+    process.env.SAFEBUS_CAPACITY_CONFIRM !== 'PREPARE_HOSTED_SCHEMA_ONLY' ||
     !['rehearse', 'install'].includes(process.env.SAFEBUS_CAPACITY_MODE)
   )
     throw new Error('Protected reviewed workflow required.');
-  const binding = bootstrapBindings(
+  const binding = hostedBindings(
     process.env.SAFEBUS_DATABASE_URL,
-    process.env.SAFEBUS_CAPACITY_DATABASE_URL,
+    process.env.SAFEBUS_HOSTED_DATABASE_URL,
   );
   if (!/\b17\./.test(execFileSync('pg_dump', ['--version'], { encoding: 'utf8' })))
     throw new Error('PostgreSQL 17 client required.');
@@ -55,8 +55,8 @@ try {
     'safebus-capacity-schema-source',
   );
   target = verifiedDatabaseClient(
-    process.env.SAFEBUS_CAPACITY_DATABASE_URL,
-    process.env.SAFEBUS_CAPACITY_DATABASE_CA_CERT,
+    process.env.SAFEBUS_HOSTED_DATABASE_URL,
+    process.env.SAFEBUS_HOSTED_DATABASE_CA_CERT,
     'safebus-capacity-schema-target',
   );
   await source.connect();
@@ -132,6 +132,12 @@ try {
   assertManagedDefaults(sourceCatalog, await collectBootstrapCatalog(target));
   await target.query(RESET_TARGET_DEFAULTS_SQL);
   stage = 'target-schema';
+  if (
+    /https?:\/\/[^\s'"<>]+\.(?:supabase\.co|netlify\.app)|postgres(?:ql)?:\/\/|sb_secret_|-----BEGIN [^\n]+PRIVATE KEY-----/i.test(
+      sql,
+    )
+  )
+    throw Error('Review hard-coded delivery or credentials in schema.');
   await target.query(sql);
   stage = 'catalog-verification';
   const appDigest = assertAppCatalog(sourceCatalog, await collectBootstrapCatalog(target));
@@ -164,7 +170,7 @@ try {
     version: 1,
     createdAt: new Date().toISOString(),
     sourceRef: SOURCE_REF,
-    targetRef: TARGET_REF,
+    targetRef: HOSTED_REF,
     releaseSha: process.env.SAFEBUS_RELEASE_SHA,
     mode: process.env.SAFEBUS_CAPACITY_MODE,
     committed,

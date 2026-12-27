@@ -92,7 +92,7 @@ test('workflow protects credentials and reports bootstrap separately from load q
   assert.match(workflow, /environment: production/);
   assert.match(
     workflow,
-    /SAFEBUS_CAPACITY_DATABASE_URL: \$\{\{ secrets.SAFEBUS_CAPACITY_DATABASE_URL \}\}/,
+    /SAFEBUS_HOSTED_DATABASE_URL: \$\{\{ secrets.SAFEBUS_HOSTED_DATABASE_URL \}\}/,
   );
   assert.match(workflow, /SAFEBUS_CAPACITY_MODE: rehearse/);
   const script = await fs.readFile('scripts/prepare-capacity-target.mjs', 'utf8');
