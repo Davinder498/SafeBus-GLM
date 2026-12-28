@@ -7,6 +7,7 @@ import {
   assertProductionBudget,
   createFixMonitor,
   guardianSchedule,
+  guardiansOnBus,
   reconcileGuardianViews,
 } from '../../scripts/lib/production-capacity.mjs';
 import {
@@ -64,6 +65,26 @@ test('costs require every component and an approved exact stage with verified re
     expiresAt: 900001,
   };
   assert.equal(assertProductionBudget(plan, budget, 0).totalCents, 54050);
+  const capped = productionStage(5000, 99997);
+  const included = {
+    ...budget,
+    authentication: 0,
+    minimumSyntheticAccounts: 99997,
+    existingMonthlyUsers: 3,
+  };
+  assert.equal(assertProductionBudget(capped, included, 0).totalCents, 3050);
+  assert.throws(() => assertProductionBudget(plan, included, 0));
+  assert.throws(() => assertProductionBudget(capped, budget, 0));
+  for (const change of [
+    { minimumSyntheticAccounts: undefined },
+    { authentication: 1 },
+    { existingMonthlyUsers: undefined },
+    { existingMonthlyUsers: 4 },
+    { existingMonthlyUsers: -1 },
+    { minimumSyntheticAccounts: 99998 },
+  ]) {
+    assert.throws(() => assertProductionBudget(capped, { ...included, ...change }, 0));
+  }
   for (const invalid of [
     { project: HOSTED_REF },
     { project: TARGET_REF },
@@ -145,7 +166,7 @@ test('each GPS interval has one visible screen per phone, including opposing swi
 
 function* views(plan, mutate = (report) => report) {
   for (let bus = 0; bus < plan.buses; bus++) {
-    for (let seat = 0; seat < 50; seat++) {
+    for (let seat = 0; seat < guardiansOnBus(bus, plan.minimumSyntheticAccounts); seat++) {
       yield mutate({
         bus,
         seat,
@@ -153,13 +174,15 @@ function* views(plan, mutate = (report) => report) {
         authority: bus % 2 ? 'a' : 'b',
         maxHealthyGapMs: 3000,
         missingSequences: [],
-        segments: guardianSchedule(seat, plan.cycles).map((part) => ({
-          ...part,
-          received: part.slots,
-          withinThreeSeconds: part.slots,
-          maxCaptureToCommitMs: 200,
-          maxCommitToViewMs: 500,
-        })),
+        segments: guardianSchedule(seat, plan.cycles, bus, plan.minimumSyntheticAccounts).map(
+          (part) => ({
+            ...part,
+            received: part.slots,
+            withinThreeSeconds: part.slots,
+            maxCaptureToCommitMs: 200,
+            maxCommitToViewMs: 500,
+          }),
+        ),
       });
     }
   }
@@ -367,4 +390,39 @@ test('healthy gap evidence includes the start, navigation, and final interval', 
   );
   assert.equal(result.totals.map.received, plan.fixesPerSurface - 1);
   assert.equal(result.totals.progress.received, plan.fixesPerSurface - 1);
+});
+
+test('99,997 accounts cover the same 5,000 buses without using the three existing accounts', async () => {
+  const plan = await productionCapacityCli(['plan', '5000', '--accounts=99997']);
+  assert.equal(plan.minimumSyntheticAccounts, 99997);
+  assert.equal(plan.drivers, 5000);
+  assert.equal(plan.guardians, 94994);
+  assert.equal(plan.concurrentPerSurface, 47497);
+  assert.equal(plan.switchingGuardians, 18998);
+  assert.equal(plan.guardianFixes, 28498200);
+  assert.equal(plan.gpsOffered, 1500000);
+  assert.equal(guardiansOnBus(4993, 99997), 19);
+  assert.equal(guardiansOnBus(4994, 99997), 18);
+  assert.throws(() => guardianSchedule(18, 300, 4994, 99997));
+  assert.throws(() => productionStage(5000, 99998));
+  await assert.rejects(productionCapacityCli(['plan', '5000', '--accounts=100000']));
+  const report = evidence(plan, views(plan));
+  Object.assign(report, {
+    activeAccounts: 99997,
+    distinctDrivers: 5000,
+    negativeControlDenied: true,
+  });
+  const result = productionStageResult(plan, report);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.modeledViews.switches, 18998);
+  for (const surface of ['map', 'progress']) {
+    assert.equal(result.modeledViews.totals[surface].received, 14249100);
+  }
+  const over = { ...report, activeAccounts: 99998, guardianViews: views(plan) };
+  assert.ok(productionStageResult(plan, over).errors.includes('accountCoverage'));
+  const denied = { ...report, negativeControlDenied: false, guardianViews: views(plan) };
+  assert.ok(productionStageResult(plan, denied).errors.includes('accountCoverage'));
+  const full = productionStage(5000);
+  assert.throws(() => reconcileGuardianViews(full, views(plan)));
+  assert.throws(() => reconcileGuardianViews(plan, views(full)));
 });

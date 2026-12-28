@@ -2,10 +2,12 @@
 
 ## Current production qualification direction
 
-The owner authorized the existing **BusSafe production Supabase project** only
-for the controlled 5,000-bus, 250,000-guardian, 15-minute qualification. No
-other production load test is authorized. This supersedes earlier blanket load
-restrictions only for that run. Preserve all release and spending gates.
+The current run targets **5,000 buses** and **15 minutes**, with a limit of
+**99,997 new active accounts** on the existing production project. Count
+5,000 drivers, 94,994 guardians, two authority admins and one signed-in
+negative control denied access. Never reuse the three existing users. This is
+a reduced viewer test, not evidence for 250,000 guardians. Do not run both stages.
+The release, isolation, monitoring, recovery and spending controls still apply.
 The separate hosted project below is no longer the intended test target.
 The historical hosted-only commands, credentials, isolation and cleanup rules
 below remain pinned to that separate target and **must not be reused against
@@ -13,17 +15,13 @@ production**. No production fixture writer or cleanup authorization is implied.
 Production must use a separately reviewed and protected workflow with synthetic
 run-owned fixtures, verified isolation, recovery, cost approval and stop controls.
 
-Drivers report GPS every three seconds. On commit, the visible guardian screen
-and authorized admin screens should update without an additional timer. Each bus
-has 50 distinct signed-in guardians with one phone and one active screen each.
-The bus details screen shows the progress line and ETA; **View live map** replaces
-it with the map. Count one opportunity per guardian per fix, never one per screen.
-
-For repeatability, assume 25 guardians per bus start on each screen. Five from
-each side switch once in opposing pairs at five staggered points in the stage.
-This 20% switching share and even split are test assumptions, not measured usage.
-Use `guardianSchedule(seat, cycles)` in the offline model. Close the previous
-subscription before opening the new one, retain identity and sequence, and
+Drivers report every three seconds. The visible guardian screen and authorized
+admin views should update on commit without a second timer. Allocate 19 guardians
+to each of 4,994 buses and 18 to each of six. Alternate the extra viewer between
+map and progress across buses. Pair the switches in opposite directions in five
+waves. Keep one screen per phone and one identity across navigation.
+Use the same account count in the per-bus schedule and assessment.
+Close the previous subscription before opening the new one, retain identity and sequence, and
 do not count a reconnect snapshot as a second fix. A missed fix during navigation
 still counts against the scheduled screen. Measure reconnect overlap and extra
 requests separately from steady viewing.
@@ -33,7 +31,7 @@ all drivers and viewers are connected. No smaller fleet run is a prerequisite.
 
 | Buses | Guardians / open screens | Map / progress visible | Guardians switching once | Time | GPS offers | Expected views across both screens |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5,000 | 250,000 | 125,000 / 125,000 | 50,000 | 15 min | 1,500,000 | 75,000,000 |
+| 5,000 | 94,994 | 47,497 / 47,497 | 18,998 | 15 min | 1,500,000 | 28,498,200 |
 
 Record minimum and peak open guardian views separately from admin and driver
 sessions. In the assessment input, use `minimumOpenGuardianViews` and
@@ -44,12 +42,17 @@ summary per profile with the scheduled segments (screen, first GPS
 sequence and slot count). The balanced workload gives each screen half the
 expected views. The old simultaneous dual-screen reports cannot qualify this mix.
 
-The production workload needs at least 255,003 distinct test accounts,
-including one negative control and two test authority administrators. A quote
-must account for any additional accounts, existing monthly usage, shared quotas,
-one active screen per guardian, navigation, admin sessions, generators, network, maps and service costs.
-`node scripts/production-capacity.mjs plan 5000` and its estimate, budget and
-assessment modes operate offline; they cannot create fixtures or send traffic,
+Use `node scripts/production-capacity.mjs plan 5000 --accounts=99997`. Append
+the same option after the input file for estimate, budget and assessment. The
+unflagged 255,003-account model is a separate reference, not the selected run.
+For this budget, set `minimumSyntheticAccounts` to 99997, supply verified
+organization-wide `existingMonthlyUsers` for the billing cycle, and include
+all costs. Three already counted users leave no reserve for another sign-in by a
+new identity, including replacement fixtures. Stop if headroom or zero Auth
+overage cannot be verified. Include compute, bandwidth, hosts, maps and generators;
+an unused Auth allowance is not spending permission. Assessment also requires
+`activeAccounts`, `distinctDrivers` and `negativeControlDenied`.
+These modes operate offline; they cannot create fixtures or send traffic,
 and their output is not proof of provenance or approval. Record capture-to-commit
 and commit-to-view measurements separately, including real Android rendering and
 authorized administrator views. Require at least 99% of fixes to reach each
@@ -134,7 +137,12 @@ are not live-delivery evidence. A slower/offline phone is not a passing sample.
    definitions and remove only this release's triggers, RPCs, helpers and index
    through the protected database release. Do not replay migrations or reset data.
 
-**Preflight sizing:** model 250,000 concurrent guardian streams,
+**Preflight sizing:** 94,994 guardians and two admins require at least five
+relays at 20,000 connections per relay, before reconnect and failover reserves.
+The listener and two query slots per relay allow up to 15 database connections.
+These are sizing assumptions, not measured throughput or a hosting approval.
+
+For comparison only, model 250,000 concurrent guardian streams,
 plus administrators and reconnect headroom. At 20,000 streams per relay, the
 minimum by viewer count is 13 relays including the two test admins.
 With one listener and up to two query connections per relay, that means up to

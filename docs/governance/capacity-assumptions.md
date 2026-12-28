@@ -4,7 +4,15 @@ Status: customer-selected planning target; remaining assumptions and service
 objectives proposed. No demonstrated application capacity or launch approval.
 Updated: 2026-11-17. Owner confirmed the fleet target as 5,000–10,000 buses. Decision: [DL-020](decision-log.md#dl-020--capacity-planning-and-local-workload-simulation).
 
-## Current three-second qualification target
+## Current account-limited measurement
+
+The requested 5,000-bus, 15-minute run uses **99,997 synthetic accounts**,
+including drivers, two administrators, an unlinked control and 94,994 guardians.
+See the [test mix and execution limits](../qa/hosted-tracking-capacity.md).
+The three-second cadence is unchanged. The run cannot qualify the higher
+guardian concurrency below.
+
+## Full three-second qualification reference
 
 The owner-selected test target is **5,000 simultaneously active buses**, each
 reporting GPS every **three seconds**, with **250,000 distinct signed-in
