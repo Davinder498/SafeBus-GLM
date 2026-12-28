@@ -1,0 +1,117 @@
+name: Install or restore live tracking
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: Exact reviewed current main SHA
+        required: true
+        type: string
+      mode:
+        type: choice
+        options: [install, restore]
+        required: true
+      confirmation:
+        description: INSTALL_LIVE_DELIVERY or RESTORE_LIVE_DELIVERY
+        required: true
+        type: string
+      source_run:
+        description: Original install workflow run ID (restore only)
+        required: false
+        type: string
+permissions:
+  contents: read
+  checks: read
+  actions: read
+concurrency:
+  group: production-release
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main' && ((inputs.mode == 'install' && inputs.confirmation == 'INSTALL_LIVE_DELIVERY') || (inputs.mode == 'restore' && inputs.confirmation == 'RESTORE_LIVE_DELIVERY'))
+    uses: ./.github/workflows/validate-security-install.yml
+    with:
+      git_ref: ${{ inputs.git_ref }}
+  release:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    env:
+      SAFEBUS_LIVE_OPERATION: ${{ inputs.mode }}
+      SAFEBUS_LIVE_CONFIRM: ${{ inputs.confirmation }}
+      SAFEBUS_RELEASE_SHA: ${{ inputs.git_ref }}
+      SAFEBUS_DEPLOY_ENV: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.git_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify current main and checks before database credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/install-live-delivery.mjs checks
+      - name: Rehearse exact installation and restoration, and encrypt recovery
+        if: inputs.mode == 'install'
+        env:
+          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
+          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
+          SAFEBUS_BACKUP_PUBLIC_KEY: ${{ vars.SAFEBUS_BACKUP_PUBLIC_KEY }}
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+        run: node scripts/install-live-delivery.mjs prepare
+      - name: Retain encrypted recovery before persistent changes
+        if: inputs.mode == 'install'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: live-delivery-recovery-${{ github.run_id }}
+          path: .safebus-release/live-delivery/
+          retention-days: 90
+          if-no-files-found: error
+          include-hidden-files: true
+      - name: Install the verified atomic change
+        if: inputs.mode == 'install'
+        env:
+          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
+          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+        run: node scripts/install-live-delivery.mjs install
+      - name: Retain installation evidence before verification
+        if: inputs.mode == 'install'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: live-delivery-installation-${{ github.run_id }}
+          path: .safebus-release/live-delivery/installation.json
+          retention-days: 90
+          if-no-files-found: error
+          include-hidden-files: true
+      - name: Verify installed state
+        if: inputs.mode == 'install'
+        env:
+          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
+          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+        run: node scripts/install-live-delivery.mjs verify
+      - name: Download original recovery evidence
+        if: inputs.mode == 'restore'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SAFEBUS_SOURCE_RUN: ${{ inputs.source_run }}
+        run: |
+          [[ "$SAFEBUS_SOURCE_RUN" =~ ^[1-9][0-9]*$ ]]
+          gh run download "$SAFEBUS_SOURCE_RUN" --name "live-delivery-recovery-$SAFEBUS_SOURCE_RUN" --dir .safebus-release/live-delivery
+          gh run download "$SAFEBUS_SOURCE_RUN" --name "live-delivery-installation-$SAFEBUS_SOURCE_RUN" --dir .safebus-release/live-delivery
+      - name: Restore reviewed prior state
+        if: inputs.mode == 'restore'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SAFEBUS_SOURCE_RUN: ${{ inputs.source_run }}
+          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
+          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+        run: node scripts/install-live-delivery.mjs restore

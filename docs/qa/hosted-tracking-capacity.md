@@ -84,6 +84,23 @@ are not live-delivery evidence. A slower/offline phone is not a passing sample.
    restoration. It cannot sign in through the provider or install the release.
    Verify a fresh sign-in separately; a session refresh is not a login.
 
+   After the sign-in, recovery and maintenance checks above, use the protected
+   `install-live-delivery.yml` on the exact reviewed main SHA, mode `install`,
+   confirmation `INSTALL_LIVE_DELIVERY`. Review the two pinned changes together.
+   The job rehearses the install and its exact reverse, retains encrypted recovery
+   before commit, then checks the installed definitions on a fresh connection.
+   This changes session and MFA hooks, not client builds or relay routing.
+   Verify provider login and access revocation again before enabling clients.
+
+   For rollback after draining clients and disconnecting the relay, use the same
+   protected workflow on reviewed current main with mode `restore`,
+   `RESTORE_LIVE_DELIVERY` and the original install run ID as `source_run`.
+   The recovery and installation artifacts must both be retained. A failed
+   post-install check does not prevent restoration if both artifacts are present
+   and the installed definitions still match. If commit status is unknown or
+   evidence is missing, inspect the catalog and reconcile before any retry.
+   Do not replay either file.
+
 2. Run the reviewed tracking service with the restricted relay login, trusted
    database CA file (`SAFEBUS_FANOUT_DATABASE_CA`), verified issuer, production
    target and no coalescing. Route **only** GET and OPTIONS

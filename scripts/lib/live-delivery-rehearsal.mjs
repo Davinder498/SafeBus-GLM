@@ -74,7 +74,7 @@ const privateFunctions = [
   'live_line_metrics(public.driver_trips,public.driver_trip_current_locations)',
   'live_admin_context(text,jsonb)',
 ].map((signature) => privateSchema + '.' + signature);
-const releaseObjects = [...appFunctions, ...privateFunctions];
+export const releaseObjects = [...appFunctions, ...privateFunctions];
 
 export async function checkedDeliveryChanges() {
   return Promise.all(
@@ -109,7 +109,21 @@ async function requireRow(client, sql, params = [], code = 'LIVE_SCHEMA') {
   if (rows?.length !== 1 || rows[0].ok !== true) throw Error(code);
 }
 
-async function originalState(client) {
+export async function assertLiveEventHooks(client) {
+  await requireRow(
+    client,
+    `select not exists(select from pg_catalog.pg_event_trigger e
+        where e.evtenabled in ('O','A')
+          and (e.evttags is null or not e.evttags <@ array['CREATE EXTENSION','DROP EXTENSION']::text[])
+          and (e.evtevent, md5(replace(pg_catalog.pg_get_functiondef(e.evtfoid),chr(13),''))) not in
+            (('ddl_command_end','0228b22d6479aa0fefe45c038281b44b'),
+             ('sql_drop','7ac8242dc3a475f0285826854387f418'))) as ok`,
+    [],
+    'LIVE_EVENT_HOOKS',
+  );
+}
+
+export async function originalState(client) {
   await requireRow(
     client,
     `
@@ -143,7 +157,7 @@ async function originalState(client) {
   );
 }
 
-async function signInSurface(client) {
+export async function signInSurface(client) {
   await requireRow(
     client,
     `
@@ -163,7 +177,7 @@ async function signInSurface(client) {
   );
 }
 
-async function installedChecks(client) {
+export async function installedChecks(client) {
   await requireRow(
     client,
     `select
