@@ -209,7 +209,7 @@ async function installedChecks(client) {
 // transaction_timeout if the runner disappears while holding an Auth lock.
 export async function rehearseLiveDelivery(client) {
   const changes = await checkedDeliveryChanges();
-  await client.query('begin isolation level repeatable read');
+  await client.query('begin isolation level read committed');
   try {
     await client.query(
       "set local lock_timeout='350ms'; set local statement_timeout='4s'; set local idle_in_transaction_session_timeout='4s'; set local transaction_timeout='12s'; set local check_function_bodies=on",
@@ -223,7 +223,9 @@ export async function rehearseLiveDelivery(client) {
     await originalState(client);
     await signInSurface(client);
     // Public location and Auth locks must be short, even if an index build stalls.
-    // Avoid rehearsing in the middle of an operating trip.
+    // Refuse concurrent trip writes, then take a fresh snapshot under the lock.
+    // Hold it through rollback so a trip cannot start between this check and DDL.
+    await client.query('lock table public.driver_trips in share row exclusive mode nowait');
     await requireRow(
       client,
       "select not exists(select from public.driver_trips where status in ('active','paused')) as ok",

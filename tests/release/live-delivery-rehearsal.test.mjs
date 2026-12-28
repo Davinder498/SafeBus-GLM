@@ -123,6 +123,11 @@ test('check all gates, abort writes even on success and verify restoration separ
       list.findIndex((sql) => sql.startsWith('begin') && sql.includes('read only')),
   );
   assert.equal(list.filter((s) => s.includes('pg_event_trigger')).length, 2);
+  assert.equal(list[0], 'begin isolation level read committed');
+  const lock = list.indexOf('lock table public.driver_trips in share row exclusive mode nowait');
+  const trips = list.findIndex((sql) => sql.includes("status in ('active','paused')"));
+  const ddl = list.findIndex((sql) => sql.includes('create role'));
+  assert.ok(lock > 0 && lock < trips && trips < ddl && ddl < list.indexOf('rollback'));
   assert.ok(list.some((s) => s.includes('transaction_timeout')));
   assert.ok(list.some((s) => s.includes('pg_try_advisory_xact_lock')));
   assert.ok(list.some((s) => s.includes('set local role authenticated')));
