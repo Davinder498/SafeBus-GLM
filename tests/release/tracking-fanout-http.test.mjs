@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFanoutCore } from '../../services/tracking-fanout/core.mjs';
@@ -798,4 +799,47 @@ test('does not mark a stream ready if one requested bus is denied', async (t) =>
   );
   assert.equal(response.status, 403);
   assert.equal(core.stats().subscribers, 0);
+});
+
+test('an idle access change closes only the affected profile or authority', async (t) => {
+  const {core,server}=build({
+    verify: async bearer=>({...claims,sub:bearer}),
+    authorize:async(_,actor)=>({scope:actor.sub==='other'?'north':'south'})
+  });
+  t.after(async () => {
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const url = `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`;
+
+
+  const open=identity=>fetch(url,{headers:{Authorization:'Bearer '+identity}});
+  const first=await open('one');
+  const second=await open('two');
+  const other=await open('other');
+  const hash=value=>createHash('sha256').update(value).digest('hex');
+  server.accessChanged(hash('profile:one'));
+  assert.match(await first.text(), /permissions_changed/);
+  assert.equal(core.stats().subscribers,2);
+  server.accessChanged(hash('tenant:south'));
+  assert.match(await second.text(), /permissions_changed/);
+  assert.equal(core.stats().subscribers,1);
+  await other.body.cancel();
+});
+
+test('idle viewer is cut off at the database deadline without a new GPS write',{timeout:5000},async(t)=>{
+  const {core,server}=build({authorize:async()=>({scope:'north',until:(Date.now()+350)/1000})});
+  t.after(async () => {
+    core.close();
+    await server.close();
+  });
+  const address = await server.listen(0);
+  const url = `http://127.0.0.1:${address.port}/tracking/live?topics=${TOPIC}`;
+  const options = { headers: { Authorization: 'Bearer good' } };
+
+  const response=await fetch(url,options);
+  assert.equal(response.status,200);
+  assert.match(await response.text(), /authorization_expired/);
+  assert.equal(core.stats().subscribers,0);
 });

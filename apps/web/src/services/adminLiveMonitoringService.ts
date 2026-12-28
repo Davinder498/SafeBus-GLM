@@ -1,5 +1,11 @@
 import { supabase, supabaseConfigError } from '@/lib/supabase';
-import type { AdminLiveTrip, AdminMapViewportBounds, FleetIssueLabel, LocationFreshness } from '@/types/adminLiveMonitoring';
+import { TRACKING_FANOUT_ENABLED } from '@/lib/trackingFanout';
+import type {
+  AdminLiveTrip,
+  AdminMapViewportBounds,
+  FleetIssueLabel,
+  LocationFreshness,
+} from '@/types/adminLiveMonitoring';
 
 function requireSupabase() {
   if (!supabase) {
@@ -9,6 +15,7 @@ function requireSupabase() {
 }
 
 interface AdminLiveFleetRpcRow {
+  trip_id?: string;
   bus_label: string | null;
   route_name: string | null;
   driver_name: string | null;
@@ -28,12 +35,22 @@ interface AdminLiveFleetRpcRow {
 }
 
 function normalizeLocationStatus(value: LocationFreshness | null): LocationFreshness {
-  if (value === 'live' || value === 'stale' || value === 'missing' || value === 'invalid') return value;
+  if (value === 'live' || value === 'stale' || value === 'missing' || value === 'invalid')
+    return value;
   return 'missing';
 }
 
-function normalizeIssueLabel(value: FleetIssueLabel | null, status: LocationFreshness): FleetIssueLabel {
-  if (value === 'OK' || value === 'Stale GPS' || value === 'Missing GPS' || value === 'Speed unavailable' || value === 'Needs attention') {
+function normalizeIssueLabel(
+  value: FleetIssueLabel | null,
+  status: LocationFreshness,
+): FleetIssueLabel {
+  if (
+    value === 'OK' ||
+    value === 'Stale GPS' ||
+    value === 'Missing GPS' ||
+    value === 'Speed unavailable' ||
+    value === 'Needs attention'
+  ) {
     return value;
   }
   if (status === 'missing') return 'Missing GPS';
@@ -45,6 +62,7 @@ function normalizeIssueLabel(value: FleetIssueLabel | null, status: LocationFres
 function mapRow(row: AdminLiveFleetRpcRow): AdminLiveTrip {
   const locationStatus = normalizeLocationStatus(row.location_status);
   return {
+    tripId: row.trip_id ?? null,
     busLabel: row.bus_label,
     routeName: row.route_name,
     driverName: row.driver_name,
@@ -64,17 +82,31 @@ function mapRow(row: AdminLiveFleetRpcRow): AdminLiveTrip {
   };
 }
 
-export async function fetchAdminLiveTrips(bounds?: AdminMapViewportBounds | null): Promise<AdminLiveTrip[]> {
+export async function fetchAdminLiveTrips(
+  bounds?: AdminMapViewportBounds | null,
+): Promise<AdminLiveTrip[]> {
   const client = requireSupabase();
 
-  const { data, error } = bounds
+  let { data, error } = bounds
     ? await client.rpc('get_admin_live_fleet_monitoring_in_viewport', {
-      p_south_latitude: bounds.southLatitude,
-      p_west_longitude: bounds.westLongitude,
-      p_north_latitude: bounds.northLatitude,
-      p_east_longitude: bounds.eastLongitude,
-    })
-    : await client.rpc('get_admin_live_fleet_monitoring');
+        p_south_latitude: bounds.southLatitude,
+        p_west_longitude: bounds.westLongitude,
+        p_north_latitude: bounds.northLatitude,
+        p_east_longitude: bounds.eastLongitude,
+      })
+    : TRACKING_FANOUT_ENABLED
+      ? await client.rpc('get_admin_live_fleet_tracking' as 'get_admin_live_fleet_monitoring')
+      : await client.rpc('get_admin_live_fleet_monitoring');
+
+  // Older deployments need their established authorized fleet view. Never
+  // retry access denials through another endpoint.
+  if (
+    !bounds &&
+    TRACKING_FANOUT_ENABLED &&
+    (error?.code === 'PGRST202' || error?.code === '42883')
+  ) {
+    ({ data, error } = await client.rpc('get_admin_live_fleet_monitoring'));
+  }
 
   if (error) {
     if (import.meta.env.DEV) {

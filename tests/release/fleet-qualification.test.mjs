@@ -17,18 +17,18 @@ test('qualification uses the approved concurrent role mix, not 50,000 extra view
     tenants: 500,
     guardianReadsPerSecond: (44500 * 2) / 15,
     adminReadsPerSecond: (500 * 2) / 15,
-    gpsPerSecond: 1000,
+    gpsPerSecond: 5000 / 3,
     loginsPerMinute: 5000,
     notificationsPerSecond: 3334,
-    backlog: 450000,
+    backlog: 750000,
     recoverySeconds: 300,
   });
   for (const buses of [100, 500, 1000, 5000, 10000]) {
     const stage = fleetTarget(workload, buses);
     assert.equal(stage.users, buses * 10);
     assert.equal(stage.drivers + stage.guardians + stage.admins, stage.users);
-    assert.equal(stage.gpsPerSecond, buses / 5);
-    assert.equal(stage.backlog, 90 * buses);
+    assert.equal(stage.gpsPerSecond, buses / 3);
+    assert.equal(stage.backlog, 150 * buses);
   }
   assert.throws(() => fleetTarget(workload, 5001), /UNSUPPORTED_FLEET/);
 });
@@ -48,9 +48,9 @@ const synthetic = {
   adminWorstP95Ms: 1000,
   adminWorstP99Ms: 2000,
   steadySeconds: 28800,
-  offeredFixes: 28800000,
-  acceptedUniqueFixes: 28800000,
-  persistedUniqueFixes: 28800000,
+  offeredFixes: 48000000,
+  acceptedUniqueFixes: 48000000,
+  persistedUniqueFixes: 48000000,
   unsentFixes: 0,
   generatorHealthy: true,
   requests: 250000000,
@@ -60,7 +60,7 @@ const synthetic = {
   apiP99Ms: 2000,
   positionAgeP95Ms: 20000,
   positionAgeP99Ms: 30000,
-  reconnectedFixes: 450000,
+  reconnectedFixes: 750000,
   backlogDrainMs: 300000,
   liveTrafficHealthyDuringRecovery: true,
   lostAcknowledged: 0,
@@ -105,8 +105,8 @@ test('offline gate rejects incomplete reports, loss, saturation, disclosure and 
     { guardians: 44499 },
     { tenants: 499 },
     { steadySeconds: 28799 },
-    { offeredFixes: 28799999 },
-    { acceptedUniqueFixes: 28799999 },
+    { offeredFixes: 47999999 },
+    { acceptedUniqueFixes: 47999999 },
     { unsentFixes: 1 },
     { unexpectedFailures: 250000 },
     { responses: 249999999 },
@@ -118,7 +118,7 @@ test('offline gate rejects incomplete reports, loss, saturation, disclosure and 
     { positionAgeP95Ms: 20001 },
     { positionAgeP99Ms: 30001 },
     { apiP95Ms: NaN },
-    { reconnectedFixes: 449999 },
+    { reconnectedFixes: 749999 },
     { backlogDrainMs: 300001 },
     { storageStable: false },
     { viewerStreamsReconciled: false },
@@ -137,7 +137,7 @@ test('assessment CLI reads offline aggregates only and never echoes a submitted 
       input,
       encoding: 'utf8',
     });
-  assert.equal(JSON.parse(run(['5000', '--target']).stdout).target.gpsPerSecond, 1000);
+  assert.equal(JSON.parse(run(['5000', '--target']).stdout).target.gpsPerSecond, 5000 / 3);
   const safe = JSON.stringify({ ...synthetic, private: 'do-not-echo' });
   const report = run(['5000', '--stdin'], safe);
   assert.equal(report.status, 0);

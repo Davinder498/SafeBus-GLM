@@ -56,7 +56,7 @@ public final class DriverTrackingService extends Service implements LocationList
     private final TrackingQueueRecovery recovery = new TrackingQueueRecovery();
     private volatile boolean destroyed;
     private static final String RETRY_NOT_BEFORE = "upload_retry_not_before";
-    private long lastCapturedAt;
+    private long lastCapturedElapsedRealtimeNanos;
     private static final long LOCATION_PING_INTERVAL_MS = TrackingCadence.intervalMs();
 
     @Override
@@ -164,9 +164,9 @@ public final class DriverTrackingService extends Service implements LocationList
         }
         // A late GPS callback after pause/end must not remove recovery authorization.
         if (!config.collecting) return;
-        if (now - lastCapturedAt < LOCATION_PING_INTERVAL_MS) return;
-        if (!location.hasAccuracy() || location.getAccuracy() > 250f
-            || Math.abs(now - location.getTime()) > 120_000L) return;
+        long sampleElapsedRealtimeNanos = location.getElapsedRealtimeNanos();
+        if (!TrackingCadence.isUsableSample(sampleElapsedRealtimeNanos, lastCapturedElapsedRealtimeNanos,
+                location.getTime(), now, location.hasAccuracy(), location.getAccuracy())) return;
 
         try {
             long sequence = queue.nextSequence();
@@ -185,7 +185,7 @@ public final class DriverTrackingService extends Service implements LocationList
             payload.put("p_battery_percent", batteryPercent());
             payload.put("p_connectivity", connectivityLabel());
             queue.enqueue(sequence, eventId, payload);
-            lastCapturedAt = now;
+            lastCapturedElapsedRealtimeNanos = sampleElapsedRealtimeNanos;
             updateNotification(queue.size() == 0
                 ? "Bus tracking active"
                 : "Bus tracking active — " + queue.size() + " update(s) waiting");

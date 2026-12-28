@@ -1,3 +1,5 @@
+import { useBusDetailsStream } from '@/hooks/useGuardianLiveBusLocations';
+import { TRACKING_FANOUT_ENABLED } from '@/lib/trackingFanout';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVerifiedGuardianData } from '@/hooks/useVerifiedGuardianData';
 import { ArrowLeft, BusFront, MapPin, Navigation, Users } from 'lucide-react';
@@ -73,24 +75,44 @@ export function GuardianBusDetailPage() {
         (candidate) =>
           candidate.busNumber?.trim().toLocaleLowerCase() === busNumber.trim().toLocaleLowerCase(),
       );
-      return { group, serviceLines };
+      return { group, serviceLines, visibility };
     },
     [busNumber],
   );
+  const [deliveryReady, setDeliveryReady] = useState(false);
   const { state: verified } = useVerifiedGuardianData(
     fetchDetails,
     busNumber,
-    { liveMinIntervalMs: 15_000, throttleLocationOnly: true },
+    {
+      liveMinIntervalMs: 15_000,
+      streaming: (data) =>
+        deliveryReady &&
+        Boolean(data.serviceLines?.length) &&
+        data.serviceLines!.every((line) => Boolean(line.trackingTopic)),
+      throttleLocationOnly: true,
+    },
     (data) =>
       (data.serviceLines ?? []).flatMap((line) => (line.trackingTopic ? [line.trackingTopic] : [])),
   );
+  const live = useBusDetailsStream(
+    verified.kind === 'ready' ? verified.data.serviceLines : null,
+    verified.kind === 'ready' ? verified.data.visibility : [],
+  );
+  useLayoutEffect(() => setDeliveryReady(live.streaming), [live.streaming]);
+  const verifiedGroup = verified.kind === 'ready' && verified.data.group;
+  const currentGroup =
+    verifiedGroup && TRACKING_FANOUT_ENABLED
+      ? groupGuardianBuses(live.locations).find(
+          (item) => item.busNumber === verifiedGroup.busNumber,
+        )
+      : verifiedGroup;
   const state =
     verified.kind === 'ready'
-      ? verified.data.group
+      ? currentGroup
         ? {
             kind: 'ready' as const,
-            group: verified.data.group,
-            serviceLines: verified.data.serviceLines,
+            group: currentGroup,
+            serviceLines: live.lines,
           }
         : { kind: 'not-found' as const }
       : verified;

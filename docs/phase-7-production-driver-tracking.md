@@ -47,9 +47,12 @@ Queued fixes recorded during an authorized window may be recovered for 24 hours,
 
 ## Current cadence
 
-As inspected on 2026-10-12, `TrackingCadence.ACTIVE_TRIP_INTERVAL_MS` is
-`3_000L`. The native service requests location at that interval and captures no
-more frequently than every three seconds during an authorized active trip.
+`TrackingCadence.ACTIVE_TRIP_INTERVAL_MS` is
+`3_000L`. The native service requests location at that interval during an authorized active trip.
+A 250 ms tolerance accepts slightly early callbacks without discarding a whole
+three-second interval. Duplicate, older or invalid samples are rejected.
+The requested interval does not guarantee a usable fix or a network commit.
+Authorized live screens consume accepted fixes on commit, not on another timer.
 Its current collection interval does not change for stationary/offline/battery
 conditions. Pause/end/cancel/expired authorization still stops collection.
 

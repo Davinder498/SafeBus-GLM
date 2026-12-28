@@ -116,6 +116,7 @@ interface GuardianBusServiceStopRpcRow {
 }
 
 interface GuardianBusServiceLineRpcRow {
+  lineRevision?: unknown;
   trackingTopic?: unknown;
   busNumber: string;
   licensePlate: string | null;
@@ -169,6 +170,10 @@ export function mapGuardianBusServiceLine(
   return {
     busNumber: row.busNumber,
     trackingTopic: validBusTrackingTopic(row.trackingTopic) ? row.trackingTopic : null,
+    lineRevision:
+      typeof row.lineRevision === 'string' && /^[a-f0-9]{64}$/.test(row.lineRevision)
+        ? row.lineRevision
+        : null,
     licensePlate: row.licensePlate,
     routeName: row.routeName,
     tripName: row.tripName,
@@ -205,10 +210,23 @@ export async function fetchGuardianBusServiceLines(
   const normalizedBusNumber = busNumber.trim();
   if (!normalizedBusNumber) return [];
 
-  const request = requireSupabase().rpc('get_guardian_bus_service_lines', {
-    p_bus_number: normalizedBusNumber,
-  });
-  const { data, error } = await (signal ? request.abortSignal(signal) : request);
+  const query = async (live: boolean) => {
+    const request = requireSupabase().rpc(
+      (live
+        ? 'get_guardian_live_lines'
+        : 'get_guardian_bus_service_lines') as 'get_guardian_bus_service_lines',
+      { p_bus_number: normalizedBusNumber },
+    );
+    return signal ? request.abortSignal(signal) : request;
+  };
+  let { data, error } = await query(TRACKING_FANOUT_ENABLED);
+  if (
+    TRACKING_FANOUT_ENABLED &&
+    (error?.code === 'PGRST202' || error?.code === '42883') &&
+    error.message.includes('get_guardian_live_lines')
+  ) {
+    ({ data, error } = await query(false));
+  }
   if (error) {
     if (import.meta.env.DEV) console.error('Failed to load guardian bus service lines', error);
     throw new Error('We could not load this bus route. Please try again.');

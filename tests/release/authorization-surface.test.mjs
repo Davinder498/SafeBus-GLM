@@ -546,6 +546,7 @@ test('production application RPC references are all reviewed', async () => {
     readJson('config/pending/trip-notification-authorization.json'),
     readJson('config/pending/authority-directory-authorization.json'),
     readJson('config/pending/admin-trip-detail-authorization.json'),
+    readJson('config/pending/live-trip-delivery-authorization.json'),
     readJson('config/pending/unified-notification-authorization.json'),
     readJson('config/pending/retention-lifecycle-authorization.json'),
     readJson('config/pending/complete-disposal-authorization.json'),
@@ -579,6 +580,9 @@ test('production application RPC references are all reviewed', async () => {
       referenced.add(match[1]);
   }
   for (const dynamicName of [
+    // The compatibility wrappers choose the reviewed legacy or live RPC at runtime.
+    'get_guardian_bus_visibility_v3',
+    'get_guardian_live_lines',
     'cancel_guardian_notification_email',
     'complete_guardian_notification_email',
     'fail_guardian_notification_email',

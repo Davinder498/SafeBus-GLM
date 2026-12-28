@@ -7,6 +7,9 @@ import { Card } from '@/components/ui/Card';
 import { DataState } from '@/components/ui/DataState';
 import { StatusPill } from '@/components/ui/StatusPill';
 import { useAdminTripRefresh } from '@/hooks/useAdminTripRefresh';
+import { useAdminLiveUpdates } from '@/hooks/useAdminLiveUpdates';
+import type { AdminTrackingFix } from '@/lib/trackingFanout';
+import { applyFleetFix } from '@/utils/adminLiveTracking';
 import { useMapTileConfig } from '@/hooks/useMapTileConfig';
 import { fetchAdminLiveTrips } from '@/services/adminLiveMonitoringService';
 import type { AdminLiveTrip, LocationFreshness } from '@/types/adminLiveMonitoring';
@@ -72,6 +75,7 @@ export function AdminFleetOperationsSection() {
   const [filter, setFilter] = useState<FleetFilter>('all');
   const [visibleCount, setVisibleCount] = useState(10);
   const sequence = useRef(0);
+  const liveFixes = useRef(new Map<string, AdminTrackingFix>());
 
   const refresh = useCallback(async () => {
     const request = ++sequence.current;
@@ -80,7 +84,19 @@ export function AdminFleetOperationsSection() {
       // route-overlay RPCs from this milestone.
       const trips = await fetchAdminLiveTrips();
       if (request === sequence.current) {
-        setState({ kind: 'ready', trips, checkedAt: new Date() });
+        setState(() => {
+          const allowed = new Set(trips.map((trip) => trip.tripId).filter(Boolean));
+          for (const id of liveFixes.current.keys())
+            if (!allowed.has(id)) liveFixes.current.delete(id);
+          return {
+            kind: 'ready',
+            trips: trips.map((trip) => {
+              const fix = trip.tripId ? liveFixes.current.get(trip.tripId) : undefined;
+              return fix ? applyFleetFix(trip, fix) : trip;
+            }),
+            checkedAt: new Date(),
+          };
+        });
       }
     } catch {
       // Fail closed. Never leave previous GPS positions looking current after
@@ -91,12 +107,52 @@ export function AdminFleetOperationsSection() {
 
   useEffect(() => {
     void refresh();
-    return () => { sequence.current += 1; };
+    return () => {
+      sequence.current += 1;
+    };
   }, [refresh]);
 
+  const liveConnected = useAdminLiveUpdates(
+    (updates) => {
+      setState((current) => {
+        if (current.kind !== 'ready') return current;
+        const byTrip = new Map(updates.map((fix) => [fix.tripId, fix]));
+        let changed = false;
+        const trips = current.trips.map((trip) => {
+          const fix = trip.tripId ? byTrip.get(trip.tripId) : undefined;
+          if (!fix) return trip;
+          const previous = liveFixes.current.get(fix.tripId);
+          if (previous && fix.version < previous.version) return trip;
+          const updated = applyFleetFix(trip, fix);
+          if (updated !== trip) {
+            liveFixes.current.set(fix.tripId, fix);
+            changed = true;
+          }
+          return updated;
+        });
+        return changed ? { ...current, trips, checkedAt: new Date() } : current;
+      });
+    },
+    () => {
+      liveFixes.current.clear();
+      sequence.current += 1;
+      setState({ kind: 'error' });
+    },
+    () => {
+      void refresh();
+    },
+  );
   useAdminTripRefresh(
-    () => { void refresh(); },
-    () => { sequence.current += 1; setState({ kind: 'error' }); },
+    () => {
+      void refresh();
+    },
+    () => {
+      if (!liveConnected) {
+        sequence.current += 1;
+        setState({ kind: 'error' });
+      }
+    },
+    liveConnected,
   );
 
   const trips = state.kind === 'ready' ? state.trips : [];
@@ -106,12 +162,18 @@ export function AdminFleetOperationsSection() {
     (trip) => trip.locationStatus === 'missing' || trip.locationStatus === 'invalid',
   ).length;
   const attention = trips.filter(needsAttention);
-  const filtered = trips.filter((trip) =>
-    filter === 'all' || (filter === 'live' ? trip.locationStatus === 'live' : needsAttention(trip)),
+  const filtered = trips.filter(
+    (trip) =>
+      filter === 'all' ||
+      (filter === 'live' ? trip.locationStatus === 'live' : needsAttention(trip)),
   );
 
   return (
-    <section className="space-y-4" aria-labelledby="admin-fleet-heading" data-testid="admin-fleet-operations">
+    <section
+      className="space-y-4"
+      aria-labelledby="admin-fleet-heading"
+      data-testid="admin-fleet-operations"
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="admin-fleet-heading" className="text-xl font-bold text-[var(--color-text)]">
@@ -143,21 +205,56 @@ export function AdminFleetOperationsSection() {
       )}
       {state.kind === 'ready' && (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="admin-fleet-summary">
+          <div
+            className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
+            data-testid="admin-fleet-summary"
+          >
             {[
-              { label: 'Active trips', value: trips.length, detail: 'Active fleet snapshot', icon: BusFront, tone: 'text-[var(--color-brand)] bg-[var(--color-raised)]' },
-              { label: 'GPS live', value: liveCount, detail: 'Current signal reported', icon: CircleCheck, tone: 'text-success-700 bg-success-50' },
-              { label: 'GPS stale', value: staleCount, detail: 'Update overdue', icon: Clock3, tone: 'text-warning-700 bg-warning-50' },
-              { label: 'Missing / invalid', value: missingCount, detail: 'Location not verified', icon: RadioTower, tone: 'text-danger-700 bg-danger-50' },
+              {
+                label: 'Active trips',
+                value: trips.length,
+                detail: 'Active fleet snapshot',
+                icon: BusFront,
+                tone: 'text-[var(--color-brand)] bg-[var(--color-raised)]',
+              },
+              {
+                label: 'GPS live',
+                value: liveCount,
+                detail: 'Current signal reported',
+                icon: CircleCheck,
+                tone: 'text-success-700 bg-success-50',
+              },
+              {
+                label: 'GPS stale',
+                value: staleCount,
+                detail: 'Update overdue',
+                icon: Clock3,
+                tone: 'text-warning-700 bg-warning-50',
+              },
+              {
+                label: 'Missing / invalid',
+                value: missingCount,
+                detail: 'Location not verified',
+                icon: RadioTower,
+                tone: 'text-danger-700 bg-danger-50',
+              },
             ].map((item) => {
               const Icon = item.icon;
               return (
                 <Card key={item.label} className="p-4">
-                  <span className={'inline-flex h-10 w-10 items-center justify-center rounded-xl ' + item.tone}>
+                  <span
+                    className={
+                      'inline-flex h-10 w-10 items-center justify-center rounded-xl ' + item.tone
+                    }
+                  >
                     <Icon className="h-5 w-5" aria-hidden />
                   </span>
-                  <p className="mt-3 text-sm font-semibold text-[var(--color-text-muted)]">{item.label}</p>
-                  <p className="mt-1 text-3xl font-bold text-[var(--color-text)]">{item.value.toLocaleString()}</p>
+                  <p className="mt-3 text-sm font-semibold text-[var(--color-text-muted)]">
+                    {item.label}
+                  </p>
+                  <p className="mt-1 text-3xl font-bold text-[var(--color-text)]">
+                    {item.value.toLocaleString()}
+                  </p>
                   <p className="mt-1 text-xs text-[var(--color-text-muted)]">{item.detail}</p>
                 </Card>
               );
@@ -168,31 +265,44 @@ export function AdminFleetOperationsSection() {
             <div className="min-w-0">
               <AdminFleetMap trips={trips} tileConfig={tileConfig} formatters={mapFormatters} />
               <p className="mt-2 text-xs text-[var(--color-text-muted)]">
-                Markers are last reported bus positions, not confirmed current whereabouts.
-                Stale GPS does not establish that a bus is on time.
+                Markers are last reported bus positions, not confirmed current whereabouts. Stale
+                GPS does not establish that a bus is on time.
               </p>
             </div>
             <div className="min-w-0 space-y-4">
               <div className={panelClass}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-lg font-bold text-[var(--color-text)]">Active fleet</h3>
-                  <span className="text-xs text-[var(--color-text-muted)]">{trips.length} active trips</span>
+                  <span className="text-xs text-[var(--color-text-muted)]">
+                    {trips.length} active trips
+                  </span>
                 </div>
-                <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Filter active fleet">
-                  {([
-                    ['all', 'All'],
-                    ['live', 'GPS live'],
-                    ['attention', 'Needs attention'],
-                  ] as const).map(([value, label]) => (
+                <div
+                  className="mt-3 flex flex-wrap gap-2"
+                  role="group"
+                  aria-label="Filter active fleet"
+                >
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['live', 'GPS live'],
+                      ['attention', 'Needs attention'],
+                    ] as const
+                  ).map(([value, label]) => (
                     <button
                       key={value}
                       type="button"
                       aria-pressed={filter === value}
-                      className={'min-h-10 rounded-full px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)] ' +
+                      className={
+                        'min-h-10 rounded-full px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)] ' +
                         (filter === value
                           ? 'bg-[var(--color-action)] text-[var(--color-on-action)]'
-                          : 'bg-[var(--color-raised)] text-[var(--color-text)] hover:bg-[var(--color-surface-subtle)]')}
-                      onClick={() => { setFilter(value); setVisibleCount(10); }}
+                          : 'bg-[var(--color-raised)] text-[var(--color-text)] hover:bg-[var(--color-surface-subtle)]')
+                      }
+                      onClick={() => {
+                        setFilter(value);
+                        setVisibleCount(10);
+                      }}
                     >
                       {label}
                     </button>
@@ -203,14 +313,23 @@ export function AdminFleetOperationsSection() {
                     No active trips match this GPS filter.
                   </p>
                 ) : (
-                  <ul className="mt-3 divide-y divide-[var(--color-border)]" data-testid="admin-fleet-list">
+                  <ul
+                    className="mt-3 divide-y divide-[var(--color-border)]"
+                    data-testid="admin-fleet-list"
+                  >
                     {filtered.slice(0, visibleCount).map((trip, index) => (
-                      <li key={[trip.busLabel, trip.routeName, trip.startedAt, index].join('-')} className="py-3">
+                      <li
+                        key={[trip.busLabel, trip.routeName, trip.startedAt, index].join('-')}
+                        className="py-3"
+                      >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="break-words text-sm font-bold text-[var(--color-text)]">{busLabel(trip)}</p>
+                            <p className="break-words text-sm font-bold text-[var(--color-text)]">
+                              {busLabel(trip)}
+                            </p>
                             <p className="break-words text-sm text-[var(--color-text-muted)]">
-                              {trip.routeName ?? 'Route unavailable'} · {trip.tripType ?? 'Active service'}
+                              {trip.routeName ?? 'Route unavailable'} ·{' '}
+                              {trip.tripType ?? 'Active service'}
                             </p>
                           </div>
                           <StatusPill tone={statusTone(trip.locationStatus)}>
@@ -220,16 +339,31 @@ export function AdminFleetOperationsSection() {
                         <div className="mt-2 grid gap-1 text-xs text-[var(--color-text-muted)] sm:grid-cols-2">
                           <p>Driver: {trip.driverName ?? 'Unavailable'}</p>
                           <p>Next stop: {trip.nextStopName ?? 'Not available'}</p>
-                          <p>Last GPS: {trip.latestLocationAt ? timeLabel(trip.latestLocationAt) : 'Never received'}</p>
-                          <p>ETA: {trip.locationStatus === 'live' && trip.etaStatus === 'available' && trip.etaLabel
-                            ? trip.etaLabel : 'Not verified'}</p>
+                          <p>
+                            Last GPS:{' '}
+                            {trip.latestLocationAt
+                              ? timeLabel(trip.latestLocationAt)
+                              : 'Never received'}
+                          </p>
+                          <p>
+                            ETA:{' '}
+                            {trip.locationStatus === 'live' &&
+                            trip.etaStatus === 'available' &&
+                            trip.etaLabel
+                              ? trip.etaLabel
+                              : 'Not verified'}
+                          </p>
                         </div>
                       </li>
                     ))}
                   </ul>
                 )}
                 {filtered.length > visibleCount && (
-                  <Button variant="outline" size="sm" onClick={() => setVisibleCount((count) => count + 10)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setVisibleCount((count) => count + 10)}
+                  >
                     Show more ({filtered.length - visibleCount} remaining)
                   </Button>
                 )}
@@ -238,7 +372,9 @@ export function AdminFleetOperationsSection() {
               <div className={panelClass} data-testid="admin-fleet-attention">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-lg font-bold text-[var(--color-text)]">GPS attention</h3>
-                  {attention.length > 0 && <StatusPill tone="warning">{attention.length + ' affected'}</StatusPill>}
+                  {attention.length > 0 && (
+                    <StatusPill tone="warning">{attention.length + ' affected'}</StatusPill>
+                  )}
                 </div>
                 <p className="mt-1 text-xs text-[var(--color-text-muted)]">
                   Signal issues only. Trip delays and operational exceptions are reviewed below.
@@ -250,12 +386,20 @@ export function AdminFleetOperationsSection() {
                 ) : (
                   <ul className="mt-3 space-y-2">
                     {attention.slice(0, 5).map((trip, i) => (
-                      <li key={[trip.busLabel, trip.startedAt, i].join('-')} className="flex items-start gap-2 rounded-lg bg-[var(--color-raised)] p-3 text-sm">
-                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-700" aria-hidden />
+                      <li
+                        key={[trip.busLabel, trip.startedAt, i].join('-')}
+                        className="flex items-start gap-2 rounded-lg bg-[var(--color-raised)] p-3 text-sm"
+                      >
+                        <AlertTriangle
+                          className="mt-0.5 h-4 w-4 shrink-0 text-warning-700"
+                          aria-hidden
+                        />
                         <span className="min-w-0 break-words">
                           <strong className="text-[var(--color-text)]">{busLabel(trip)}:</strong>{' '}
                           <span className="text-[var(--color-text-muted)]">
-                            {trip.issueLabel === 'OK' ? gpsLabel(trip.locationStatus) : trip.issueLabel}
+                            {trip.issueLabel === 'OK'
+                              ? gpsLabel(trip.locationStatus)
+                              : trip.issueLabel}
                           </span>
                         </span>
                       </li>
@@ -276,9 +420,12 @@ export function AdminFleetOperationsSection() {
               </div>
             </div>
           </div>
-          <p className="text-xs text-[var(--color-text-muted)]" data-testid="admin-fleet-checked-at">
-            Last checked {timeLabel(state.checkedAt.toISOString())} (Alberta time).
-            Refresh to verify newer information.
+          <p
+            className="text-xs text-[var(--color-text-muted)]"
+            data-testid="admin-fleet-checked-at"
+          >
+            Last checked {timeLabel(state.checkedAt.toISOString())} (Alberta time). Refresh to
+            verify newer information.
           </p>
         </>
       )}

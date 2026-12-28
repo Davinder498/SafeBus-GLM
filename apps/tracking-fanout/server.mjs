@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
 
@@ -11,6 +12,7 @@ function writeEvent(response, kind, data) {
 /** Server-sent events, one coalesced shared state per bus. */
 export function createFanoutServer({
   core,
+  adminFeed,
   authorize,
   verify,
   maxTopics = 10,
@@ -25,6 +27,7 @@ export function createFanoutServer({
     throw new Error('Invalid fan-out server configuration.');
 
   const connections = new Set();
+  let policyEpoch = 0;
   let admittedConnections = 0;
   let setupsInFlight = 0;
   const startedAt = performance.now();
@@ -79,7 +82,28 @@ export function createFanoutServer({
   };
 
   const server = createServer(async (request, response) => {
-    const url = new URL(request.url ?? '/', 'http://localhost');
+    let url;
+    try {
+      url = new URL(request.url ?? '/', 'http://localhost');
+    } catch {
+      response.writeHead(400);
+      response.end();
+      return;
+    }
+    const origin = request.headers.origin;
+    if (origin === 'https://localhost' || origin === 'https://safebus.kids') {
+      response.setHeader('Access-Control-Allow-Origin', origin);
+      response.setHeader('Vary', 'Origin');
+      if (request.method === 'OPTIONS' && url.pathname === '/tracking/live') {
+        response.writeHead(204, {
+          'Access-Control-Allow-Methods': 'GET',
+          'Access-Control-Allow-Headers': 'Authorization, Accept, Cache-Control, Pragma',
+          'Access-Control-Max-Age': '600',
+        });
+        response.end();
+        return;
+      }
+    }
     if (request.method === 'GET' && url.pathname === '/healthz') {
       const body = JSON.stringify({
         ok: true,
@@ -110,6 +134,7 @@ export function createFanoutServer({
       return;
     }
     const listenerEpoch = initialHealth.listenerEpoch;
+    const grantEpoch = policyEpoch;
     const listenerChanged = () => {
       const current = health();
       return current.listening === false || current.listenerEpoch !== listenerEpoch;
@@ -175,7 +200,11 @@ export function createFanoutServer({
       const topics = [
         ...new Set((url.searchParams.get('topics') ?? '').split(',').map((topic) => topic.trim())),
       ];
-      if (topics.length > maxTopics || topics.some((topic) => !TOPIC.test(topic))) {
+      const admin =
+        adminFeed &&
+        topics.length === 1 &&
+        /^safebus:admin:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(topics[0]);
+      if (!admin && (topics.length > maxTopics || topics.some((topic) => !TOPIC.test(topic)))) {
         diagnostics.invalidTopic++;
         countStatus(400);
         response.writeHead(400);
@@ -194,7 +223,8 @@ export function createFanoutServer({
         if (requestClosed) return;
         try {
           const authorizedAt = Date.now();
-          if (await authorize(topic, claims)) authorized.push({ topic, authorizedAt });
+          const grant = await authorize(topic, claims);
+          if (grant) authorized.push({ topic, authorizedAt, grant });
         } catch (error) {
           diagnostics.authorizationErrors++;
           countSqlState(error?.code);
@@ -202,7 +232,7 @@ export function createFanoutServer({
         }
       }
       if (requestClosed) return;
-      if (listenerChanged()) {
+      if (grantEpoch !== policyEpoch || listenerChanged()) {
         countStatus(503);
         response.writeHead(503, { 'Retry-After': '5' });
         response.end();
@@ -222,7 +252,22 @@ export function createFanoutServer({
         return;
       }
 
-      const connection = { response, subscribers: new Set(), heartbeat: null, closed: false };
+      let leaveAdmin;
+      const keys = new Set(
+        ['profile:' + claims.sub, ...authorized.map((entry) => 'tenant:' + entry.grant.scope)].map(
+          (value) => createHash('sha256').update(value).digest('hex'),
+        ),
+      );
+      const expiresAt =
+        Math.min(claims.exp, ...authorized.map((entry) => entry.grant.until ?? Infinity)) * 1000;
+      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        countStatus(403);
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      let expiry = null;
+      const connection = { keys, response, subscribers: new Set(), heartbeat: null, closed: false };
       connections.add(connection);
       const buffered = new Map();
       let established = false;
@@ -230,6 +275,8 @@ export function createFanoutServer({
       const closeConnection = (reason) => {
         if (connection.closed) return;
         connection.closed = true;
+        clearTimeout(expiry);
+        leaveAdmin?.();
         if (setupTimer !== null) clearTimeout(setupTimer);
         if (connection.heartbeat !== null) clearInterval(connection.heartbeat);
         for (const id of connection.subscribers) core.removeSubscriber(id);
@@ -243,11 +290,18 @@ export function createFanoutServer({
         } else end(response, 'fallback', { reason });
       };
       connection.close = closeConnection;
+      expiry = setTimeout(
+        () => closeConnection('authorization_expired'),
+        Math.min(2147000000, expiresAt - Date.now()),
+      );
+      expiry.unref?.();
       closeDuringSetup = closeConnection;
 
       response.once('close', () => {
         if (connection.closed) return;
         connection.closed = true;
+        clearTimeout(expiry);
+        leaveAdmin?.();
         if (setupTimer !== null) clearTimeout(setupTimer);
         if (connection.heartbeat !== null) clearInterval(connection.heartbeat);
         for (const id of connection.subscribers) core.removeSubscriber(id);
@@ -258,12 +312,12 @@ export function createFanoutServer({
 
       const deliverDirect = send(response);
       const deliver = (subscriber, snapshot, kind) => {
-        if (connection.closed) return false;
+        if (connection.closed || Date.now() >= expiresAt) return false;
         if (established) return deliverDirect(subscriber, snapshot, kind);
         buffered.set(subscriber.id, { snapshot, kind });
         return true;
       };
-      for (const { topic, authorizedAt } of authorized) {
+      for (const { topic, authorizedAt } of admin ? [] : authorized) {
         if (connection.closed) break;
         try {
           const result = await core.addSubscriber({
@@ -294,11 +348,11 @@ export function createFanoutServer({
         closeConnection('authorization_expired');
         return;
       }
-      if (listenerChanged()) {
+      if (grantEpoch !== policyEpoch || listenerChanged() || Date.now() >= expiresAt) {
         closeConnection('tracking_unavailable');
         return;
       }
-      if (connection.subscribers.size === 0) {
+      if (!admin && connection.subscribers.size === 0) {
         closeConnection('unauthorized');
         return;
       }
@@ -312,13 +366,20 @@ export function createFanoutServer({
         countStatus(200);
         response.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache, no-transform',
+          'Cache-Control': 'no-store, no-cache, no-transform',
           Connection: 'keep-alive',
           'X-Accel-Buffering': 'no',
           'Content-Encoding': 'identity',
         });
         response.write('retry: 5000\n\n');
         established = true;
+        if (admin)
+          leaveAdmin = adminFeed.subscribe({
+            topic: topics[0],
+            claims,
+            send: (_, snapshot) => deliver(null, snapshot, 'update'),
+            onClose: closeConnection,
+          });
         for (const { snapshot, kind } of buffered.values()) writeEvent(response, kind, snapshot);
       } catch {
         closeConnection('subscription_unavailable');
@@ -347,6 +408,12 @@ export function createFanoutServer({
   return {
     server,
     diagnostics: diagnosticsSnapshot,
+    accessChanged(key) {
+      policyEpoch++;
+      core.invalidateAccess({ clearOnly: true });
+      for (const conn of [...connections])
+        if (!/^[a-f0-9]{64}$/.test(key) || conn.keys.has(key)) conn.close('permissions_changed');
+    },
     listenerDisconnected() {
       for (const connection of [...connections]) connection.close('tracking_unavailable');
     },

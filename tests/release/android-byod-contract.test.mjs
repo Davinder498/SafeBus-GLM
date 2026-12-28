@@ -86,7 +86,7 @@ test('background location disclosure precedes native permission preparation', as
   assert.match(plugin, /NOTIFICATION_PERMISSION_REQUIRED/);
 });
 
-test('active Android trips use a five-second cadence while the server fallback stays compatible', async () => {
+test('active Android trips use a three-second cadence while the server fallback stays compatible', async () => {
   const [cadence, service, migration, webFallback] = await Promise.all([
     source(
       'apps/mobile/android/app/src/main/java/com/safebusalberta/app/tracking/TrackingCadence.java',
@@ -98,7 +98,7 @@ test('active Android trips use a five-second cadence while the server fallback s
     source('apps/web/src/hooks/useDriverLocationSharing.ts'),
   ]);
 
-  assert.match(cadence, /ACTIVE_TRIP_INTERVAL_MS\s*=\s*5_000L/);
+  assert.match(cadence, /ACTIVE_TRIP_INTERVAL_MS\s*=\s*3_000L/);
   assert.match(service, /requestLocationUpdates\(provider, LOCATION_PING_INTERVAL_MS, 0f, this\)/);
   assert.doesNotMatch(service, /response\.optLong\("nextPingInMs"/);
   assert.match(migration, /'nextPingInMs', 3000/);

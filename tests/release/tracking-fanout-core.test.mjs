@@ -584,3 +584,83 @@ test('deterministic jitter spreads a synchronized fleet inside the window', () =
   }
   assert.ok(values.size > 100);
 });
+
+test('immediate committed wake-up rechecks the actual audience, including more than one batch', async ()=>{
+ const clock=manualClock();
+ const batches=[];
+ let fix=1;
+ const received=[];
+ const disconnected=[];
+ let authorized=true;
+ const core=createFanoutCore({
+   coalesceMs:0,now:clock.now,timers:clock.timers,
+   load:async(topic)=>({topic,version:fix,busNumber:'42'}),
+   authorize:async()=>({busNumber:'42'}),
+   authorizedViewers:async(_,viewers)=>{
+     batches.push(viewers.length);
+     return viewers.map((user)=>authorized||user.sub!=='0');
+   },
+   onDeliver:()=>true,
+ });
+ for (let n=0;n<513;n++){
+  assert.ok((await core.addSubscriber({
+    topic:TOPIC,claims:{...claims,sub:String(n)},
+    send:(_,snapshot,kind)=>{if(kind==='update')received.push(snapshot.version);return true;},
+    onClose:reason=>disconnected.push(reason),
+  })).ok);
+ }
+ authorized=false;
+ fix=2;
+ core.markDirty(TOPIC);
+ await clock.advance(0);
+ assert.deepEqual(batches,[512,1]);
+ assert.deepEqual(disconnected,['unauthorized']);
+ assert.deepEqual(received,Array(512).fill(2));
+ core.invalidateAccess();
+ assert.equal(core.stats().subscribers,0);
+ assert.equal(disconnected.length,513);
+ core.close();
+});
+
+test('immediate mode refuses absent or malformed grants and never spins on DAL failure',async()=>{
+ const clock=manualClock();
+ let calls=0;
+ const defaults={coalesceMs:0,now:clock.now,timers:clock.timers,
+  load:async()=>({topic:TOPIC, version:++calls}), authorize:async()=>({busNumber:'42'}),onDeliver:()=>true};
+ assert.throws(()=>createFanoutCore(defaults));
+ const core=createFanoutCore({...defaults,authorizedViewers:async()=>[1]});
+ const incoming=[];
+ await core.addSubscriber({topic:TOPIC,claims,send:(_,fix)=>{incoming.push(fix.version);return true;}});
+ core.markDirty(TOPIC);
+ await clock.advance(0);
+ assert.deepEqual(incoming,[1]);
+ assert.equal(core.stats().subscribers,0);
+ core.close();
+});
+
+test('change committed during an earlier snapshot drains without a second GPS clock',async()=>{
+ const clock=manualClock();
+ let release,version=0;
+ const pending = new Promise(resolve=>{release=resolve});
+ const fixes=[];
+ const core=createFanoutCore({
+   coalesceMs:0,now:clock.now,timers:clock.timers,
+   load:async(topic)=>{
+     const captured=++version;
+     if(captured===2) await pending;
+     return {topic,version:captured,busNumber:'42'};
+   },
+   authorize:async()=>({busNumber:'42'}),
+   authorizedViewers:async()=>[true],
+   onDeliver:(_,fix)=>{fixes.push(fix.version);return true;},
+ });
+ await core.addSubscriber({topic:TOPIC,claims});
+ core.markDirty(TOPIC);
+ await clock.advance(0);
+ core.markDirty(TOPIC);
+ release();
+ await new Promise(resolve=>setImmediate(resolve));
+ await clock.advance(0);
+ assert.deepEqual(fixes,[1,2,3]);
+ core.close();
+});

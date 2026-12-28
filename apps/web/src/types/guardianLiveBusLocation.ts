@@ -58,6 +58,7 @@ export interface GuardianBusServiceStop {
  * pattern, trip, bus, driver, tenant, and student identifiers are excluded.
  */
 export interface GuardianBusServiceLine {
+  lineRevision?: string | null;
   trackingTopic?: string | null;
   busNumber: string;
   licensePlate: string | null;

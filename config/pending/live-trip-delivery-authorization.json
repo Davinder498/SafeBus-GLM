@@ -1,0 +1,10 @@
+{
+  "status": "prepared-unapplied",
+  "migration": "supabase/migrations/pending/20261227183000_live_trip_delivery.sql",
+  "authenticated": [
+    "get_guardian_bus_visibility_v3()",
+    "get_admin_live_fleet_tracking()",
+    "get_guardian_live_lines(text)"
+  ],
+  "serviceRole": []
+}
