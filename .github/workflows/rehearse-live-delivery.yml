@@ -1,0 +1,59 @@
+name: Rehearse live tracking and sign-in hooks
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: Exact reviewed current main SHA
+        required: true
+        type: string
+      confirmation:
+        description: REHEARSE_LIVE_DELIVERY_ROLLBACK_ONLY
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  checks: read
+concurrency:
+  group: production-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'REHEARSE_LIVE_DELIVERY_ROLLBACK_ONLY'
+    uses: ./.github/workflows/validate-security-install.yml
+    with:
+      git_ref: ${{ inputs.git_ref }}
+  rehearse:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.git_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify exact main and passing checks without database credentials
+        env:
+          SAFEBUS_LIVE_CONFIRM: ${{ inputs.confirmation }}
+          SAFEBUS_DEPLOY_ENV: production
+          GH_TOKEN: ${{ github.token }}
+          SAFEBUS_RELEASE_SHA: ${{ inputs.git_ref }}
+        run: node scripts/rehearse-live-delivery.mjs checks
+      - name: Verify hosted prerequisites, rehearse and prove rollback (no install)
+        env:
+          SAFEBUS_DEPLOY_ENV: production
+          SAFEBUS_RELEASE_SHA: ${{ inputs.git_ref }}
+          SAFEBUS_LIVE_CONFIRM: ${{ inputs.confirmation }}
+          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
+          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+        run: node scripts/rehearse-live-delivery.mjs rehearse

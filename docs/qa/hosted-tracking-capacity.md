@@ -74,6 +74,14 @@ are not live-delivery evidence. A slower/offline phone is not a passing sample.
    revocation, expiry, sign-out and rollback before promotion. A failed trigger
    could interrupt authentication. Do not skip these tests or grant additional
    rights to the relay. No database changes are made by the app builds.
+   To rehearse only, dispatch `rehearse-live-delivery.yml` on main with the exact
+   reviewed main SHA and `REHEARSE_LIVE_DELIVERY_ROLLBACK_ONLY`. The production
+   reviewer must check the maintenance window and recovery evidence before
+   approval. The job refuses active or paused trips, unexpected database event
+   hooks and baseline drift. It rolls back both pending files together and checks
+   restoration. It cannot sign in through the provider or install the release.
+   Verify a fresh sign-in separately; a session refresh is not a login.
+
 2. Run the reviewed tracking service with the restricted relay login, trusted
    database CA file (`SAFEBUS_FANOUT_DATABASE_CA`), verified issuer, production
    target and no coalescing. Route **only** GET and OPTIONS
