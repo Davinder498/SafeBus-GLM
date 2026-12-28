@@ -6,6 +6,32 @@ remains production-designated. This approval supersedes the separate-project
 requirement for this security milestone; human PR review, environment protection,
 recovery requirements, and restrictions on resets/load tests remain.
 
+## Standing database controls and limited approvals
+
+- Treat hosted `BusSafe` as production. Preserve existing data. No Docker commands,
+  Supabase local startup, resets, destructive tests, environment spoofing, migration
+  replay or uncontrolled deletion. No production load tests or fixture writers
+  outside the exact scope of a separately approved, reviewed protected procedure.
+  Never weaken production safeguards or send real notifications as QA.
+  The only approved production load scope is the
+  [controlled qualification](hosted-tracking-capacity.md); its gates still apply.
+- Check `supabase/migration-checksums.json`, hosted schema and reconciliation
+  evidence. Keep forward SQL in `supabase/migrations/pending` until reviewed
+  promotion. Pending files do not prove deployment. Never apply the archived
+  `supabase/legacy/0004_hosted_schema_alignment.sql` to any clean database.
+- Existing-database approval (2026-09-18): use `BEGIN TRANSACTION READ ONLY`,
+  local statement and lock timeouts, transaction-local roles and claims, then
+  `ROLLBACK`. Start with `tests/rls/guardian-existing-database-readonly.sql`.
+  For separately authorized verification writes, review statements, triggers,
+  locks and external effects first. Use unique synthetic fixtures in one
+  rollback-only transaction. Never alter existing identities or send real QA
+  notifications. Do not assume historical customer status remains current.
+- Reviewed prelaunch security fixes (2026-10-10) and onboarding defaults
+  (2026-10-24) may use `BusSafe` without staging. Reconcile the hosted schema,
+  rehearse bounded changes with rollback and verify recovery before protected rollout.
+- The security and onboarding approvals retain required human review. Neither
+  approves unrelated writes, commercial launch or unprotected deployment.
+
 ## Reviewed approach
 
 PR #252 was merged by the customer. Migration 0122 is still unapplied: the hosted

@@ -3,7 +3,7 @@
 **Status:** Confirmed (codifies `AGENTS.md` + Phase 0 requirement)
 **Owner:** Engineering Lead
 **Phase:** 0 — Product and governance baseline
-**Last updated:** 2026-11-24
+**Last updated:** 2026-12-27
 
 ---
 
@@ -52,44 +52,24 @@ See [GitHub setup for autonomous engineering](autonomous-engineering.md) for
 the repository and Recovery settings. Business approvals, privacy/legal
 sign-off and commercial launch decisions remain the owner's responsibility.
 
-## 5. Required validation before final report
+## 5. Validation by risk (DL-027)
 
-Per `AGENTS.md`, the following must pass before a milestone is reported as
-complete:
+Define affected roles and failure cases before implementation. Choose local
+checks for the changed behavior, such as `pnpm typecheck`, `pnpm lint`,
+`pnpm build` and `pnpm test`. Expand coverage for shared components, data,
+security and live operations. For documentation, check the diff, references and
+consistency with approved decisions. All mandatory GitHub checks still apply.
+See [mobile validation](autonomous-engineering.md#standing-account-and-verification-scope-2026-10-28).
 
-```bash
-pnpm typecheck
-pnpm lint
-pnpm build
-pnpm test
-```
+`pnpm test:rls` checks structure, not SQL behavior. Never point the guarded
+development runner or seed scripts at production. Recovery is not general DEV.
 
-RLS execution against a database uses the guarded runner:
+## 6. Database changes
 
-```bash
-SAFEBUS_RLS_TEST_DATABASE_URL=postgresql://... \
-SAFEBUS_RLS_TEST_CONFIRM=DEV_ONLY \
-pnpm test:rls:dev
-```
-
-- `pnpm test:rls` is **structural only** (checks files exist); it is not
-  proof that SQL assertions passed. Never report it as execution evidence.
-- Never run RLS SQL or QA seed scripts against production.
-- Under DL-013 no non-production database exists, so this hosted runner is not
-  currently available. Do not set its URL to the sole production database.
-
-## 6. Database change rules (from `AGENTS.md`)
-
-- The existing hosted Supabase project is production. No hosted DEV database is
-  currently approved.
-- Do **not** run Docker commands. Do **not** run `supabase start`. Do **not**
-  run `supabase db reset`.
-- Keep migrations in `supabase/migrations`.
-- Do not apply a migration until an isolated validation target is separately
-  approved; pending migrations fail the production release closed.
-- Do **not** modify production outside the protected adoption/release workflow.
-- Do **not** rename migrations already applied to a database (see
-  `decision-log.md` DL-005).
+Follow [production controls](../qa/existing-project-security-rehearsal.md#standing-database-controls-and-limited-approvals).
+Never rename applied migrations (DL-005). Use approved protected validation
+and release procedures for the exact target. The [controlled capacity test](../qa/hosted-tracking-capacity.md)
+does not authorize ordinary QA writes or unrelated database changes.
 
 ## 7. Frontend environment rules
 
@@ -120,9 +100,8 @@ student-only, PowerSchool/SchoolEngage/SIS integration, production deployment.
 A milestone is done when **all** of the following are true:
 
 1. Code is on a feature branch and a PR is open.
-2. `pnpm typecheck`, `pnpm lint`, `pnpm build`, `pnpm test` all pass.
-3. Any RLS/SQL change remains blocked until an isolated validation target is
-   explicitly approved; production is never used as that target.
+2. Relevant validation and required checks pass.
+3. Database changes satisfy the controls in section 6.
 4. The relevant phase exit-gate items are satisfied and recorded.
 5. Codex reviews the final commit, checks pass and required human approvals
    are recorded.

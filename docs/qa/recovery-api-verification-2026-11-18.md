@@ -3,6 +3,26 @@
 Status: prepared; hosted execution pending. Target: BusSafe-Recovery-20261011
 (`deladookciebwvqojhkv`) only. Production remains untouched.
 
+## Isolated preparation and cleanup boundaries
+
+- Only BusSafe-Recovery-20261011 (`deladookciebwvqojhkv`, Canada Central) is approved
+  for isolated capacity preparation (2026-11-17). Use a reviewed current schema-only
+  export. Never overwrite a nonempty target or copy customer data, Auth identities,
+  secrets, destinations or jobs. Keep delivery and Data API off pending isolation
+  and role checks. No other development or staging database is approved.
+  Never reuse Recovery procedures against production. This is not the current
+  [production qualification target](hosted-tracking-capacity.md).
+- Recovery-only synthetic cleanup (2026-11-18): follow [the procedure](#approved-cleanup-exception)
+  and exact [table and trigger allowlist](../../scripts/lib/recovery-capacity-cleanup.mjs).
+  Close access, lock affected tables, verify run-owned Auth metadata/email and
+  tenant ID/name/type, and rehearse with rollback before test API access. In one
+  transaction disable only listed guards, delete only verified run fixtures,
+  restore and verify every guard before commit. Roll back on any mismatch.
+- The expanded exception covers only run-owned drivers, guardians, students,
+  links, trips, tracking sessions, notifications and related audit/session rows
+  on the exact allowlist. No blanket trigger changes, RLS or MFA bypass,
+  customer deletion, external delivery or paid upgrade is authorized.
+
 ## Approved cleanup exception
 
 The owner approved the following recovery-only exception after review of the

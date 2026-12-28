@@ -4,7 +4,7 @@
 
 **Current implementation reconciliation (2026-11-05):** The historical
 notification entries below predate the owner's 2026-10-24 standard notification
-approval and 2026-10-26 recipient-control direction in `AGENTS.md`. Do not use
+approval and [2026-10-26 recipient controls](#onboarding-and-notifications). Do not use
 their old FCM/per-authority gates to disable current authorized delivery or omit
 FCM from supplier review. The [dated reconciliation](../operations/privacy-commercial-operations-2026-11-05.md)
 records this distinction. It does not approve launch, expand pilot limits or
@@ -199,3 +199,26 @@ that any launch gate in section 5 has passed.
 | --------------------- | ---------------------- | ---------- | ------------------- |
 | Final Decision Holder | Platform Administrator | 2026-08-12 | Approved as written |
 | Final Decision Holder | Platform Administrator | 2026-08-15 | Mobile scope revised through `DL-017` |
+
+## Onboarding and notifications
+
+- Provision all shipped features and standard notification availability automatically
+  for new authorities (2026-10-24). No hidden defaults or repeated privacy approval. Preserve
+  invitations, authentication, trial/subscription terms, bus limits, permissions
+  and consent. Verify the full journey. Repair existing
+  accounts only through bounded review, never blanket enablement. Verify email,
+  push, billing and map services; fix configuration rather than relabeling failures.
+  Follow [existing project controls](../qa/existing-project-security-rehearsal.md).
+- Guardian and driver preferences belong to recipients (2026-10-26). Exclude
+  authority delivery/push switches and disable legacy mutations. Preserve opt-outs,
+  quiet hours, device permissions, authorization, quotas, suspensions and platform
+  privacy rejection. Never auto-subscribe. Save ordinary choices with a valid
+  session without recent sign-in; enforce ownership, tenant, account,
+  device permission and enabled-channel checks.
+- Match role-relevant inbox and preference labels: Pickup & drop-off, Trip updates,
+  Assignment alerts and Operational alerts. Preserve IDs; `operations` and
+  `service_changes` share one saved Operational alerts group, including broadcasts.
+- Keep composition and sent history on Announcements, separate from personal
+  preferences. Enforce sender authority and school scope server-side for audiences,
+  counts, history and delivery. Deduplicate retries. No administrator Android push.
+  Respect recipient permissions and opt-outs. Never send real announcements as QA.

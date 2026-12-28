@@ -573,3 +573,14 @@ When a Phase 0 document is signed off, add an entry here:
 - Supersedes: The earlier assignment of routine engineering steps to the
   owner. [Setup](autonomous-engineering.md).
 
+### DL-027 — Proportionate verification and controlled production qualification
+
+- Owner direction, 2026-12-27: select tests by scope and risk. Required checks,
+  human approvals and protected releases remain mandatory. Material redesigns
+  require approval; minor fixes within approved designs do not require new boards.
+- The [current qualification](../qa/hosted-tracking-capacity.md) replaces earlier
+  smaller-fleet prerequisites and Recovery-only targeting for this test alone.
+  The [architecture target](capacity-assumptions.md) is not a second test mandate.
+- [Two-day GPS retention](phase-3/retention-schedule.md) supersedes the earlier
+  routine GPS period only. No deployment, spending, deletion or test execution
+  is recorded by this decision.

@@ -28,6 +28,13 @@ role** in SafeBus; school records are optional metadata and may be associated
 with many shared buses/routes. The old `school_admin` database enum value is
 retained solely for historical compatibility and must never authorize access.
 
+Use **School authority** and **School authority admin** in customer-facing text.
+Preserve each official authority name in full.
+A school authority may manage multiple schools and shared operations. A carrier
+is distinct from the authority. Preserve tenant IDs and API contracts unless a migration is authorized.
+Do not expand or remove roles without explicit approval. Administrators use the web
+application; drivers and guardians use mobile applications.
+
 ## 2. Enforceable architectural rule
 
 > **Track the bus, not the child.**
