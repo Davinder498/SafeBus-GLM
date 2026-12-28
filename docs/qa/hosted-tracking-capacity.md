@@ -10,22 +10,42 @@ production**. No production fixture writer or cleanup authorization is implied.
 Production must use a separately reviewed and protected workflow with synthetic
 run-owned fixtures, verified isolation, recovery, cost approval and stop controls.
 
-Drivers report GPS every three seconds. On each newly accepted database position,
-guardian mobile map and progress line and authorized admin views should receive
-an immediate update. There are 50 distinct signed-in guardians per bus, each with
-both guardian views open. Start with 1,000 buses for five minutes, then, only
-after review and the next stage's cost approval, run 5,000 buses for 15 minutes.
-There is no 10-, 100- or 500-bus production stage and no required time of day.
+Drivers report GPS every three seconds. On commit, the visible guardian screen
+and authorized admin screens should update without an additional timer. Each bus
+has 50 distinct signed-in guardians with one phone and one active screen each.
+The bus details screen shows the progress line and ETA; **View live map** replaces
+it with the map. Count one opportunity per guardian per fix, never one per screen.
 
-| Buses | Guardians | Guardian views | Time | GPS offers | Intervals per surface |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 50,000 | 100,000 | 5 min | 100,000 | 5,000,000 |
-| 5,000 | 250,000 | 500,000 | 15 min | 1,500,000 | 75,000,000 |
+For repeatability, assume 25 guardians per bus start on each screen. Five from
+each side switch once in opposing pairs at five staggered points in the stage.
+This 20% switching share and even split are test assumptions, not measured usage.
+Use `guardianSchedule(seat, cycles)` in the offline model. Close the previous
+subscription before opening the new one, retain identity and sequence, and
+do not count a reconnect snapshot as a second fix. A missed fix during navigation
+still counts against the scheduled screen. Measure reconnect overlap and extra
+requests separately from steady viewing.
+
+Start at 1,000 buses for five minutes. Only after review and the next cost approval
+run 5,000 buses for 15 minutes. No smaller stages or required time of day.
+
+| Buses | Guardians / open screens | Map / progress visible | Guardians switching once | Time | GPS offers | Expected views across both screens |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 50,000 | 25,000 / 25,000 | 10,000 | 5 min | 100,000 | 5,000,000 |
+| 5,000 | 250,000 | 125,000 / 125,000 | 50,000 | 15 min | 1,500,000 | 75,000,000 |
+
+Record minimum and peak open guardian views separately from admin and driver
+sessions. In the assessment input, use `minimumOpenGuardianViews` and
+`peakOpenGuardianViews`. Measure `maxHealthyGapMs` independently throughout the
+stage, not just on receipt. Include `missingSequences` as an ordered list of missed
+one-based GPS slots, or an empty array when none are missing. Provide one
+summary per profile with the scheduled segments (screen, first GPS
+sequence and slot count). The balanced workload gives each screen half the
+expected views. The old simultaneous dual-screen reports cannot qualify this mix.
 
 The production workload needs at least 51,003 / 255,003 distinct test accounts,
 including one negative control and two test authority administrators. A quote
 must account for any additional accounts, existing monthly usage, shared quotas,
-both screens, admin sessions, generators, network, maps and service costs.
+one active screen per guardian, navigation, admin sessions, generators, network, maps and service costs.
 `node scripts/production-capacity.mjs plan 5000` and its estimate, budget and
 assessment modes operate offline; they cannot create fixtures or send traffic,
 and their output is not proof of provenance or approval. Record capture-to-commit
@@ -71,10 +91,13 @@ are not live-delivery evidence. A slower/offline phone is not a passing sample.
    definitions and remove only this release's triggers, RPCs, helpers and index
    through the protected database release. Do not replay migrations or reset data.
 
-**Preflight sizing:** the worst case is 500,000 independent streams plus admins.
-At the default 20,000-stream ceiling this needs at least 26 relay instances,
-each currently with a dedicated listener and up to two query connections.
-That is up to 78 database connections before driver traffic or ordinary use.
+**Preflight sizing:** model 50,000 then 250,000 concurrent guardian streams,
+plus administrators and reconnect headroom. At 20,000 streams per relay, the
+minimum by viewer count is 3 then 13 relays including the two test admins.
+With one listener and up to two query connections per relay, that means up to
+9 then 39 database connections for these relays alone (not 78). If the observed
+60-connection limit is unchanged, that leaves 21 for everything else at full
+load. These are planning numbers, not measured demand or proof of spare capacity.
 Do not dispatch if this exceeds available headroom. Verify topic affinity,
 failover, actual pool usage, the cost of per-viewer checks inside the batched
 grant RPC, and address the connection budget before opening a stage. Measure

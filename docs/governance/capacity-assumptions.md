@@ -8,16 +8,21 @@ Updated: 2026-11-17. Owner confirmed the fleet target as 5,000–10,000 buses. D
 
 The owner-selected test target is **5,000 simultaneously active buses**, each
 reporting GPS every **three seconds**, with **250,000 distinct signed-in
-guardians**, 50 per bus, watching both the mobile map and the progress line.
+guardians**, 50 per bus, with **one visible screen per phone**. The live map
+and the bus details progress line are separate screens. For qualification,
+start 25 guardians per bus on each. Model 10 of the 50 switching exactly once
+in balanced pairs at staggered times. This is an assumed mix, not measured usage.
 Each accepted newest location should be delivered immediately after its database
 commit to authorized guardian and administrator screens; three seconds is the
 driver reporting interval, not a separate delivery delay. At full load this is
-approximately 1,667 GPS fixes per second and up to 166,667 updates per second
-per guardian surface. Two screens need not imply two network connections.
+approximately 1,667 GPS fixes and 83,333 expected guardian updates per second
+across both screens combined. Count each expected fix once per guardian,
+including during navigation, and assess map and progress latency separately.
 
 Qualification starts at **1,000 buses for five minutes**, then **5,000 buses for
 15 minutes**, at an approved time, not morning and afternoon. The 5,000-bus stage
-offers 1.5 million GPS fixes and 75 million viewing intervals on each surface.
+offers 1.5 million GPS fixes and 75 million guardian viewing intervals overall
+(37.5 million per screen under the balanced mix).
 `node scripts/production-capacity.mjs plan 5000` describes the offline plan; it
 does not dispatch traffic or prove capacity. Estimate costs and obtain the
 approved stage spending limit before paid traffic. Keep the previous 10,000-bus

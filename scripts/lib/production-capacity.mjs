@@ -7,23 +7,55 @@ export const MAX_HEALTHY_AGE_MS = 10000;
 export const REQUIRED_WITHIN_INTERVAL = 0.99;
 export const QUALIFICATION_SURFACES = Object.freeze(['map', 'progress']);
 
+const GUARDIANS_PER_BUS = 50;
+const PER_SCREEN = GUARDIANS_PER_BUS / QUALIFICATION_SURFACES.length;
+const SWITCH_PAIRS = 5;
+
+// Synthetic mix, not measured usage. Pair each switch with the opposite
+// direction, keeping the two screens equally loaded at every GPS interval.
+export function guardianSchedule(seat, cycles) {
+  if (
+    !Number.isSafeInteger(seat) ||
+    seat < 0 ||
+    seat >= GUARDIANS_PER_BUS ||
+    !Number.isSafeInteger(cycles) ||
+    cycles < 2
+  )
+    throw Error('INVALID_VIEW_SCHEDULE');
+  const first = seat < PER_SCREEN ? 'map' : 'progress';
+  const pair = seat % PER_SCREEN;
+  if (pair >= SWITCH_PAIRS) return [{ surface: first, firstSequence: 1, slots: cycles }];
+  const before = Math.max(1, Math.floor((cycles * (pair + 1)) / (SWITCH_PAIRS + 1)));
+  return [
+    { surface: first, firstSequence: 1, slots: before },
+    {
+      surface: first === 'map' ? 'progress' : 'map',
+      firstSequence: before + 1,
+      slots: cycles - before,
+    },
+  ];
+}
+
 export function productionStage(buses) {
   if (![1000, 5000].includes(buses)) throw Error('UNREVIEWED_STAGE');
   const seconds = buses === 1000 ? 300 : 900;
   const cycles = (seconds * 1000) / GPS_INTERVAL_MS;
-  const guardians = buses * 50;
+  const guardians = buses * GUARDIANS_PER_BUS;
   return {
     project: SOURCE_REF,
     buses,
     drivers: buses,
     guardians,
-    openGuardianViews: guardians * QUALIFICATION_SURFACES.length,
+    openGuardianViews: guardians,
+    concurrentPerSurface: buses * PER_SCREEN,
+    switchingGuardians: buses * SWITCH_PAIRS * 2,
     // Two synthetic school-authority admins and one unlinked negative control.
     minimumSyntheticAccounts: guardians + buses + 3,
     seconds,
     cycles,
     gpsOffered: buses * cycles,
-    fixesPerSurface: guardians * cycles,
+    guardianFixes: guardians * cycles,
+    fixesPerSurface: buses * PER_SCREEN * cycles,
     previous: buses === 1000 ? null : 1000,
   };
 }
@@ -88,33 +120,34 @@ export function assertProductionBudget(plan, budget, now = Date.now()) {
   return quote;
 }
 
-// A distinct sequence per bus/fix/surface prevents counting one fresh screen
-// state repeatedly as multiple successful deliveries. Counts include all slots,
-// including missing driver uploads and unavailable viewers, as the denominator.
-export function createFixMonitor({ topic, bus, seat, profile, authority, surface, cycles }) {
+// Keep one sequence counter for a phone, including across navigation. Attribute
+// a missing fix to the screen scheduled at capture, not the one receiving a replay.
+export function createFixMonitor({ topic, bus, seat, profile, authority, cycles }) {
   if (
     typeof topic !== 'string' ||
     !topic ||
     !Number.isInteger(bus) ||
     bus < 0 ||
-    !Number.isInteger(seat) ||
-    seat < 0 ||
-    seat >= 50 ||
     typeof profile !== 'string' ||
     !profile ||
     typeof authority !== 'string' ||
     !authority ||
-    !QUALIFICATION_SURFACES.includes(surface) ||
     !Number.isSafeInteger(cycles) ||
-    cycles < 1
+    cycles < 2
   )
     throw Error('INVALID_MONITOR');
+  const segments = guardianSchedule(seat, cycles).map((segment) => ({
+    ...segment,
+    received: 0,
+    withinThreeSeconds: 0,
+    maxCaptureToCommitMs: 0,
+    maxCommitToViewMs: 0,
+  }));
+  // Rare gaps only: keep their sequence numbers so a screen switch cannot
+  // split an outage into two shorter, seemingly healthy periods.
+  const missingSequences = [];
   let lastSequence = 0;
-  let withinThreeSeconds = 0;
-  let received = 0;
   let lastPosition;
-  let maxCaptureToCommitMs = 0;
-  let maxCommitToViewMs = 0;
   return {
     receive(fix) {
       if (fix.topic !== topic) throw Error('PRIVACY_WRONG_BUS');
@@ -135,14 +168,19 @@ export function createFixMonitor({ topic, bus, seat, profile, authority, surface
         throw Error('INVALID_FIX');
       if (sequence <= lastSequence || (lastPosition && capturedAt < lastPosition.capturedAt))
         throw Error('POSITION_REGRESSION_OR_DUPLICATE');
+      const segment = segments.find((part) => sequence < part.firstSequence + part.slots);
+      if (fix.surface !== segment.surface) throw Error('WRONG_ACTIVE_VIEW');
+      for (let missed = lastSequence + 1; missed < sequence; missed++)
+        missingSequences.push(missed);
       lastSequence = sequence;
       lastPosition = { capturedAt, latitude, longitude };
-      received++;
-      const captureToCommit = committedAt - capturedAt;
-      const commitToView = viewedAt - committedAt;
-      maxCaptureToCommitMs = Math.max(maxCaptureToCommitMs, captureToCommit);
-      maxCommitToViewMs = Math.max(maxCommitToViewMs, commitToView);
-      if (viewedAt - capturedAt <= GPS_INTERVAL_MS) withinThreeSeconds++;
+      segment.received++;
+      segment.maxCaptureToCommitMs = Math.max(
+        segment.maxCaptureToCommitMs,
+        committedAt - capturedAt,
+      );
+      segment.maxCommitToViewMs = Math.max(segment.maxCommitToViewMs, viewedAt - committedAt);
+      if (viewedAt - capturedAt <= GPS_INTERVAL_MS) segment.withinThreeSeconds++;
     },
     summary({ maxHealthyGapMs }) {
       if (!Number.isSafeInteger(maxHealthyGapMs) || maxHealthyGapMs < 0)
@@ -152,28 +190,55 @@ export function createFixMonitor({ topic, bus, seat, profile, authority, surface
         seat,
         profile,
         authority,
-        surface,
-        slots: cycles,
-        received,
-        withinThreeSeconds,
         maxHealthyGapMs,
-        maxCaptureToCommitMs,
-        maxCommitToViewMs,
+        missingSequences: [
+          ...missingSequences,
+          ...Array.from({ length: cycles - lastSequence }, (_, i) => lastSequence + i + 1),
+        ],
+        segments: segments.map((segment) => ({ ...segment })),
       };
     },
   };
+}
+
+// A healthy-age observation must span the entire run, not just successful
+// callbacks. Check it against the missing capture slots, including both edges.
+function validateGuardianGaps(report, cycles) {
+  const missing = report.missingSequences;
+  if (!report.maxHealthyGapMs || !Array.isArray(missing) || missing.length >= cycles)
+    throw Error('INVALID_GAP_EVIDENCE');
+  let previous = 0;
+  let consecutive = 0;
+  let index = 0;
+  for (const segment of report.segments) {
+    const end = segment.firstSequence + segment.slots;
+    const startIndex = index;
+    while (index < missing.length && missing[index] < end) {
+      const sequence = missing[index++];
+      if (!Number.isSafeInteger(sequence) || sequence <= previous)
+        throw Error('INVALID_GAP_EVIDENCE');
+      consecutive = sequence === previous + 1 ? consecutive + 1 : 1;
+      // For an interior or trailing gap, the preceding good fix was
+      // captured one interval before the first missing fix.
+      const intervals = consecutive + (sequence > consecutive ? 1 : 0);
+      if (intervals * GPS_INTERVAL_MS > report.maxHealthyGapMs) throw Error('INVALID_GAP_EVIDENCE');
+      previous = sequence;
+    }
+    if (index - startIndex !== segment.slots - segment.received)
+      throw Error('INVALID_GAP_EVIDENCE');
+  }
+  if (index !== missing.length) throw Error('INVALID_GAP_EVIDENCE');
 }
 
 function validCount(value, maximum) {
   return Number.isSafeInteger(value) && value >= 0 && value <= maximum;
 }
 
-// Iterables allow a caller to reconcile 500,000 summaries without retaining
-// 150 million individual screen observations. Shared profiles are permitted
-// only once on each of the two required surfaces and must retain their bus.
+// One summary per guardian, with one or two non-overlapping screen segments.
+// Reconcile all 75 million expected slots without storing individual observations.
 export function reconcileGuardianViews(plan, reports) {
   const reviewed = assertProductionPlan(plan);
-  const profiles = new Map();
+  const profiles = new Set();
   const busAuthorities = new Map();
   const authorities = new Set();
   const authorityResults = new Map();
@@ -181,7 +246,7 @@ export function reconcileGuardianViews(plan, reports) {
     QUALIFICATION_SURFACES.map((surface) => [
       surface,
       {
-        views: 0,
+        guardians: 0,
         slots: 0,
         received: 0,
         withinThreeSeconds: 0,
@@ -191,67 +256,74 @@ export function reconcileGuardianViews(plan, reports) {
       },
     ]),
   );
-  const occupiedSeats = new Uint8Array(reviewed.guardians * QUALIFICATION_SURFACES.length);
-  for (const view of reports) {
-    const surfaceIndex = QUALIFICATION_SURFACES.indexOf(view?.surface);
+  const occupiedSeats = new Uint8Array(reviewed.guardians);
+  let switches = 0;
+  for (const report of reports) {
     if (
-      surfaceIndex < 0 ||
-      !Number.isInteger(view.bus) ||
-      view.bus < 0 ||
-      view.bus >= reviewed.buses ||
-      !Number.isInteger(view.seat) ||
-      view.seat < 0 ||
-      view.seat >= 50 ||
-      typeof view.profile !== 'string' ||
-      !view.profile ||
-      typeof view.authority !== 'string' ||
-      !view.authority ||
-      view.slots !== reviewed.cycles ||
-      !validCount(view.received, view.slots) ||
-      !validCount(view.withinThreeSeconds, view.received) ||
-      !validCount(view.maxHealthyGapMs, MAX_HEALTHY_AGE_MS) ||
-      !Number.isSafeInteger(view.maxCaptureToCommitMs) ||
-      view.maxCaptureToCommitMs < 0 ||
-      !Number.isSafeInteger(view.maxCommitToViewMs) ||
-      view.maxCommitToViewMs < 0
+      !report ||
+      !validCount(report.bus, reviewed.buses - 1) ||
+      !validCount(report.seat, GUARDIANS_PER_BUS - 1) ||
+      typeof report.profile !== 'string' ||
+      !report.profile ||
+      typeof report.authority !== 'string' ||
+      !report.authority ||
+      !validCount(report.maxHealthyGapMs, MAX_HEALTHY_AGE_MS)
     )
       throw Error('VIEW_INCOMPLETE_OR_INVALID');
-    const seat = view.bus * 50 + view.seat;
-    const occupied = seat * QUALIFICATION_SURFACES.length + surfaceIndex;
-    const identity = profiles.get(view.profile);
+    const seat = report.bus * GUARDIANS_PER_BUS + report.seat;
     if (
-      occupiedSeats[occupied] ||
-      (identity && (identity.seat !== seat || identity.authority !== view.authority)) ||
-      (busAuthorities.has(view.bus) && busAuthorities.get(view.bus) !== view.authority)
+      occupiedSeats[seat] ||
+      profiles.has(report.profile) ||
+      (busAuthorities.has(report.bus) && busAuthorities.get(report.bus) !== report.authority)
     )
       throw Error('DUPLICATE_OR_MISMATCHED_VIEW');
-    occupiedSeats[occupied] = 1;
-    profiles.set(view.profile, { seat, authority: view.authority });
-    busAuthorities.set(view.bus, view.authority);
-    authorities.add(view.authority);
-    const total = totals[view.surface];
-    total.views++;
-    total.slots += view.slots;
-    total.received += view.received;
-    total.withinThreeSeconds += view.withinThreeSeconds;
-    for (const field of ['maxHealthyGapMs', 'maxCaptureToCommitMs', 'maxCommitToViewMs'])
-      total[field] = Math.max(total[field], view[field]);
-    const authorityKey = JSON.stringify([view.authority, view.surface]);
-    const group = authorityResults.get(authorityKey) ?? {
-      authority: view.authority,
-      surface: view.surface,
-      slots: 0,
-      withinThreeSeconds: 0,
-    };
-    group.slots += view.slots;
-    group.withinThreeSeconds += view.withinThreeSeconds;
-    authorityResults.set(authorityKey, group);
+    occupiedSeats[seat] = 1;
+    profiles.add(report.profile);
+    busAuthorities.set(report.bus, report.authority);
+    authorities.add(report.authority);
+    const schedule = guardianSchedule(report.seat, reviewed.cycles);
+    if (!Array.isArray(report.segments) || report.segments.length !== schedule.length)
+      throw Error('INVALID_SCREEN_COVERAGE');
+    for (const [index, expected] of schedule.entries()) {
+      const view = report.segments[index];
+      if (
+        view?.surface !== expected.surface ||
+        view.firstSequence !== expected.firstSequence ||
+        view.slots !== expected.slots ||
+        !validCount(view.received, view.slots) ||
+        !validCount(view.withinThreeSeconds, view.received) ||
+        !validCount(view.maxCaptureToCommitMs, Number.MAX_SAFE_INTEGER) ||
+        !validCount(view.maxCommitToViewMs, Number.MAX_SAFE_INTEGER)
+      )
+        throw Error('VIEW_INCOMPLETE_OR_INVALID');
+      if (index > 0) switches++;
+      const total = totals[view.surface];
+      total.guardians++;
+      total.slots += view.slots;
+      total.received += view.received;
+      total.withinThreeSeconds += view.withinThreeSeconds;
+      total.maxHealthyGapMs = Math.max(total.maxHealthyGapMs, report.maxHealthyGapMs);
+      total.maxCaptureToCommitMs = Math.max(total.maxCaptureToCommitMs, view.maxCaptureToCommitMs);
+      total.maxCommitToViewMs = Math.max(total.maxCommitToViewMs, view.maxCommitToViewMs);
+      const authorityKey = JSON.stringify([report.authority, view.surface]);
+      const group = authorityResults.get(authorityKey) ?? {
+        authority: report.authority,
+        surface: view.surface,
+        slots: 0,
+        withinThreeSeconds: 0,
+      };
+      group.slots += view.slots;
+      group.withinThreeSeconds += view.withinThreeSeconds;
+      authorityResults.set(authorityKey, group);
+    }
+    validateGuardianGaps(report, reviewed.cycles);
   }
   if (
     profiles.size !== reviewed.guardians ||
     busAuthorities.size !== reviewed.buses ||
     authorities.size < 2 ||
-    QUALIFICATION_SURFACES.some((surface) => totals[surface].views !== reviewed.guardians)
+    switches !== reviewed.switchingGuardians ||
+    QUALIFICATION_SURFACES.some((surface) => totals[surface].slots !== reviewed.fixesPerSurface)
   )
     throw Error('VIEWER_COVERAGE');
   const worstAuthority = Object.fromEntries(
@@ -262,5 +334,11 @@ export function reconcileGuardianViews(plan, reports) {
       return [surface, { ...worst, ratio: worst.withinThreeSeconds / worst.slots }];
     }),
   );
-  return { totals, worstAuthority, authorities: [...authorities] };
+  return {
+    activeGuardians: profiles.size,
+    switches,
+    totals,
+    worstAuthority,
+    authorities: [...authorities],
+  };
 }
