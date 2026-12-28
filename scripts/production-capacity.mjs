@@ -62,6 +62,7 @@ export function productionStageResult(plan, report) {
   check(
     report.minimumGuardians === expected.guardians &&
       report.minimumOpenGuardianViews === expected.openGuardianViews &&
+      report.peakOpenGuardianViews === expected.openGuardianViews &&
       report.activeDrivers === expected.drivers,
     'concurrency',
   );
