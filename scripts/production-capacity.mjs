@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import {
   assertProductionBudget,
   assertProductionPlan,
+  CAPPED_ACCOUNTS,
   estimateProductionCost,
   GPS_INTERVAL_MS,
   MAX_HEALTHY_AGE_MS,
@@ -33,6 +34,7 @@ function validDeviceSurface(device) {
 
 export function productionStageResult(plan, report) {
   const expected = assertProductionPlan(plan);
+  const capped = expected.minimumSyntheticAccounts === CAPPED_ACCOUNTS;
   const errors = [];
   const check = (valid, name) => {
     if (!valid) errors.push(name);
@@ -58,6 +60,15 @@ export function productionStageResult(plan, report) {
     check(validDeviceSurface(report.androidRender?.[surface]), surface + 'AndroidRender');
   }
   check(report.project === expected.project && report.buses === expected.buses, 'target');
+  if (capped) {
+    check(
+      report.activeAccounts === CAPPED_ACCOUNTS &&
+        report.negativeControlDenied === true &&
+        report.adminViews?.length === 2 &&
+        report.distinctDrivers === expected.drivers,
+      'accountCoverage',
+    );
+  }
   check(count(report.elapsedMs) && report.elapsedMs >= expected.seconds * 1000, 'duration');
   check(
     report.minimumGuardians === expected.guardians &&
@@ -107,6 +118,7 @@ export function productionStageResult(plan, report) {
         adminAuthorities.has(admin.authority) ||
         !count(admin.authorizedSessions) ||
         admin.authorizedSessions < 1 ||
+        (capped && admin.authorizedSessions !== 1) ||
         !validDeviceSurface(admin)
       ) {
         validAdmins = false;
@@ -163,10 +175,13 @@ export function productionStageResult(plan, report) {
 }
 
 export async function productionCapacityCli(argv) {
-  const [mode, rawBuses, inputFile] = argv;
-  if (!/^\d+$/.test(rawBuses ?? '') || argv.length > 3) throw Error('INVALID_STAGE');
-  const plan = productionStage(Number(rawBuses));
-  if (mode === 'plan' && argv.length === 2) return plan;
+  const capped = argv.at(-1) === '--accounts=' + CAPPED_ACCOUNTS;
+  const args = capped ? argv.slice(0, -1) : argv;
+  const [mode, rawBuses, inputFile] = args;
+  if (inputFile?.startsWith('--accounts=')) throw Error('INVALID_STAGE');
+  if (!/^\d+$/.test(rawBuses ?? '') || args.length > 3) throw Error('INVALID_STAGE');
+  const plan = productionStage(Number(rawBuses), capped ? CAPPED_ACCOUNTS : undefined);
+  if (mode === 'plan' && args.length === 2) return plan;
   if (!['estimate', 'budget', 'assess'].includes(mode) || !inputFile) throw Error('INVALID_ACTION');
   const input = JSON.parse(await readFile(inputFile, 'utf8'));
   if (mode === 'estimate') return estimateProductionCost(plan, input);

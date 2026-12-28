@@ -7,25 +7,48 @@ export const MAX_HEALTHY_AGE_MS = 10000;
 export const REQUIRED_WITHIN_INTERVAL = 0.99;
 export const QUALIFICATION_SURFACES = Object.freeze(['map', 'progress']);
 
+const FLEET = 5000;
 const GUARDIANS_PER_BUS = 50;
-const PER_SCREEN = GUARDIANS_PER_BUS / QUALIFICATION_SURFACES.length;
-const SWITCH_PAIRS = 5;
+const SWITCH_WAVES = 5;
+export const CAPPED_ACCOUNTS = 99997;
+const CONTROL_ACCOUNTS = 3; // Two authority admins and an unlinked negative control.
+const FULL_ACCOUNTS = FLEET * (GUARDIANS_PER_BUS + 1) + CONTROL_ACCOUNTS;
+const CAPPED_GUARDIANS = CAPPED_ACCOUNTS - FLEET - CONTROL_ACCOUNTS;
+const shareOnBus = (total, bus) => Math.floor(total / FLEET) + Number(bus < total % FLEET);
+// Switch one fifth of the fleet in opposing pairs, rounding down to a whole pair.
+const switchingPairs = (guardians) => Math.floor(guardians / 10);
+
+export function guardiansOnBus(bus, accounts = FULL_ACCOUNTS) {
+  if (!Number.isSafeInteger(bus) || bus < 0 || bus >= FLEET) throw Error('INVALID_BUS');
+  if (accounts === CAPPED_ACCOUNTS) return shareOnBus(CAPPED_GUARDIANS, bus);
+  if (accounts !== FULL_ACCOUNTS) throw Error('UNREVIEWED_STAGE');
+  return GUARDIANS_PER_BUS;
+}
 
 // Synthetic mix, not measured usage. Pair each switch with the opposite
 // direction, keeping the two screens equally loaded at every GPS interval.
-export function guardianSchedule(seat, cycles) {
+export function guardianSchedule(seat, cycles, bus = 0, accounts) {
+  const seats = guardiansOnBus(bus, accounts);
   if (
     !Number.isSafeInteger(seat) ||
     seat < 0 ||
-    seat >= GUARDIANS_PER_BUS ||
+    seat >= seats ||
     !Number.isSafeInteger(cycles) ||
     cycles < 2
   )
     throw Error('INVALID_VIEW_SCHEDULE');
-  const first = seat < PER_SCREEN ? 'map' : 'progress';
-  const pair = seat % PER_SCREEN;
-  if (pair >= SWITCH_PAIRS) return [{ surface: first, firstSequence: 1, slots: cycles }];
-  const before = Math.max(1, Math.floor((cycles * (pair + 1)) / (SWITCH_PAIRS + 1)));
+  const capped = accounts === CAPPED_ACCOUNTS;
+  const perSide = Math.floor(seats / 2);
+  // Alternate the unmatched seat across even/odd buses; it never switches.
+  const extraMap = seat === 2 * perSide && bus % 2 === 0;
+  const first = seat < perSide || extraMap ? 'map' : 'progress';
+  const pair = seat % perSide;
+  const viewerCount = capped ? CAPPED_GUARDIANS : FLEET * GUARDIANS_PER_BUS;
+  const pairs = shareOnBus(switchingPairs(viewerCount), bus);
+  if (seat === 2 * perSide || pair >= pairs)
+    return [{ surface: first, firstSequence: 1, slots: cycles }];
+  const wave = capped ? (bus + pair) % SWITCH_WAVES : pair;
+  const before = Math.max(1, Math.floor((cycles * (wave + 1)) / (SWITCH_WAVES + 1)));
   return [
     { surface: first, firstSequence: 1, slots: before },
     {
@@ -36,32 +59,32 @@ export function guardianSchedule(seat, cycles) {
   ];
 }
 
-export function productionStage(buses) {
-  if (buses !== 5000) throw Error('UNREVIEWED_STAGE');
+export function productionStage(buses, accounts = FULL_ACCOUNTS) {
+  if (buses !== FLEET || ![CAPPED_ACCOUNTS, FULL_ACCOUNTS].includes(accounts))
+    throw Error('UNREVIEWED_STAGE');
   const seconds = 900;
   const cycles = (seconds * 1000) / GPS_INTERVAL_MS;
-  const guardians = buses * GUARDIANS_PER_BUS;
+  const guardians = accounts - buses - CONTROL_ACCOUNTS;
   return {
     project: SOURCE_REF,
     buses,
     drivers: buses,
     guardians,
     openGuardianViews: guardians,
-    concurrentPerSurface: buses * PER_SCREEN,
-    switchingGuardians: buses * SWITCH_PAIRS * 2,
-    // Two synthetic school-authority admins and one unlinked negative control.
-    minimumSyntheticAccounts: guardians + buses + 3,
+    concurrentPerSurface: guardians / 2,
+    switchingGuardians: switchingPairs(guardians) * 2,
+    minimumSyntheticAccounts: accounts,
     seconds,
     cycles,
     gpsOffered: buses * cycles,
     guardianFixes: guardians * cycles,
-    fixesPerSurface: buses * PER_SCREEN * cycles,
+    fixesPerSurface: (guardians / 2) * cycles,
     previous: null,
   };
 }
 
 export function assertProductionPlan(plan) {
-  const expected = productionStage(plan?.buses);
+  const expected = productionStage(plan?.buses, plan?.minimumSyntheticAccounts);
   if (Object.keys(expected).some((key) => plan[key] !== expected[key]))
     throw Error('PRODUCTION_STAGE_INVALID');
   return expected;
@@ -98,11 +121,17 @@ export function estimateProductionCost(plan, input) {
 export function assertProductionBudget(plan, budget, now = Date.now()) {
   assertProductionPlan(plan);
   const quote = estimateProductionCost(plan, budget);
+  // A previously reviewed fleet size alone cannot identify the account mix.
+  const { minimumSyntheticAccounts = FULL_ACCOUNTS } = budget;
   if (
     !Number.isSafeInteger(now) ||
     now < 0 ||
     budget.project !== SOURCE_REF ||
     budget.buses !== plan.buses ||
+    minimumSyntheticAccounts !== plan.minimumSyntheticAccounts ||
+    (plan.minimumSyntheticAccounts === CAPPED_ACCOUNTS &&
+      (!validCount(budget.existingMonthlyUsers, 100000 - CAPPED_ACCOUNTS) ||
+        budget.authentication !== 0)) ||
     budget.previousReviewed !== plan.previous ||
     budget.ownerApproved !== true ||
     budget.quotasVerified !== true ||
@@ -122,7 +151,7 @@ export function assertProductionBudget(plan, budget, now = Date.now()) {
 
 // Keep one sequence counter for a phone, including across navigation. Attribute
 // a missing fix to the screen scheduled at capture, not the one receiving a replay.
-export function createFixMonitor({ topic, bus, seat, profile, authority, cycles }) {
+export function createFixMonitor({ topic, bus, seat, profile, authority, cycles, accounts }) {
   if (
     typeof topic !== 'string' ||
     !topic ||
@@ -136,7 +165,7 @@ export function createFixMonitor({ topic, bus, seat, profile, authority, cycles 
     cycles < 2
   )
     throw Error('INVALID_MONITOR');
-  const segments = guardianSchedule(seat, cycles).map((segment) => ({
+  const segments = guardianSchedule(seat, cycles, bus, accounts).map((segment) => ({
     ...segment,
     received: 0,
     withinThreeSeconds: 0,
@@ -235,7 +264,7 @@ function validCount(value, maximum) {
 }
 
 // One summary per guardian, with one or two non-overlapping screen segments.
-// Reconcile all 75 million expected slots without storing individual observations.
+// Reconcile all expected slots without storing individual observations.
 export function reconcileGuardianViews(plan, reports) {
   const reviewed = assertProductionPlan(plan);
   const profiles = new Set();
@@ -256,13 +285,13 @@ export function reconcileGuardianViews(plan, reports) {
       },
     ]),
   );
-  const occupiedSeats = new Uint8Array(reviewed.guardians);
+  const occupiedSeats = new Uint8Array(reviewed.buses * GUARDIANS_PER_BUS);
   let switches = 0;
   for (const report of reports) {
     if (
       !report ||
       !validCount(report.bus, reviewed.buses - 1) ||
-      !validCount(report.seat, GUARDIANS_PER_BUS - 1) ||
+      !validCount(report.seat, guardiansOnBus(report.bus, reviewed.minimumSyntheticAccounts) - 1) ||
       typeof report.profile !== 'string' ||
       !report.profile ||
       typeof report.authority !== 'string' ||
@@ -281,7 +310,12 @@ export function reconcileGuardianViews(plan, reports) {
     profiles.add(report.profile);
     busAuthorities.set(report.bus, report.authority);
     authorities.add(report.authority);
-    const schedule = guardianSchedule(report.seat, reviewed.cycles);
+    const schedule = guardianSchedule(
+      report.seat,
+      reviewed.cycles,
+      report.bus,
+      reviewed.minimumSyntheticAccounts,
+    );
     if (!Array.isArray(report.segments) || report.segments.length !== schedule.length)
       throw Error('INVALID_SCREEN_COVERAGE');
     for (const [index, expected] of schedule.entries()) {
