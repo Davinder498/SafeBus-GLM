@@ -37,8 +37,8 @@ export function guardianSchedule(seat, cycles) {
 }
 
 export function productionStage(buses) {
-  if (![1000, 5000].includes(buses)) throw Error('UNREVIEWED_STAGE');
-  const seconds = buses === 1000 ? 300 : 900;
+  if (buses !== 5000) throw Error('UNREVIEWED_STAGE');
+  const seconds = 900;
   const cycles = (seconds * 1000) / GPS_INTERVAL_MS;
   const guardians = buses * GUARDIANS_PER_BUS;
   return {
@@ -56,7 +56,7 @@ export function productionStage(buses) {
     gpsOffered: buses * cycles,
     guardianFixes: guardians * cycles,
     fixesPerSurface: buses * PER_SCREEN * cycles,
-    previous: buses === 1000 ? null : 1000,
+    previous: null,
   };
 }
 

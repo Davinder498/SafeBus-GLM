@@ -25,12 +25,11 @@ do not count a reconnect snapshot as a second fix. A missed fix during navigatio
 still counts against the scheduled screen. Measure reconnect overlap and extra
 requests separately from steady viewing.
 
-Start at 1,000 buses for five minutes. Only after review and the next cost approval
-run 5,000 buses for 15 minutes. No smaller stages or required time of day.
+Run one 15-minute stage at 5,000 buses. Start the measurement clock only when
+all drivers and viewers are connected. No smaller fleet run is a prerequisite.
 
 | Buses | Guardians / open screens | Map / progress visible | Guardians switching once | Time | GPS offers | Expected views across both screens |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 50,000 | 25,000 / 25,000 | 10,000 | 5 min | 100,000 | 5,000,000 |
 | 5,000 | 250,000 | 125,000 / 125,000 | 50,000 | 15 min | 1,500,000 | 75,000,000 |
 
 Record minimum and peak open guardian views separately from admin and driver
@@ -42,7 +41,7 @@ summary per profile with the scheduled segments (screen, first GPS
 sequence and slot count). The balanced workload gives each screen half the
 expected views. The old simultaneous dual-screen reports cannot qualify this mix.
 
-The production workload needs at least 51,003 / 255,003 distinct test accounts,
+The production workload needs at least 255,003 distinct test accounts,
 including one negative control and two test authority administrators. A quote
 must account for any additional accounts, existing monthly usage, shared quotas,
 one active screen per guardian, navigation, admin sessions, generators, network, maps and service costs.
@@ -99,11 +98,11 @@ are not live-delivery evidence. A slower/offline phone is not a passing sample.
    definitions and remove only this release's triggers, RPCs, helpers and index
    through the protected database release. Do not replay migrations or reset data.
 
-**Preflight sizing:** model 50,000 then 250,000 concurrent guardian streams,
+**Preflight sizing:** model 250,000 concurrent guardian streams,
 plus administrators and reconnect headroom. At 20,000 streams per relay, the
-minimum by viewer count is 3 then 13 relays including the two test admins.
+minimum by viewer count is 13 relays including the two test admins.
 With one listener and up to two query connections per relay, that means up to
-9 then 39 database connections for these relays alone (not 78). If the observed
+39 database connections for these relays alone (not 78). If the observed
 60-connection limit is unchanged, that leaves 21 for everything else at full
 load. These are planning numbers, not measured demand or proof of spare capacity.
 Do not dispatch if this exceeds available headroom. Verify topic affinity,

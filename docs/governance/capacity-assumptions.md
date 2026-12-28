@@ -19,9 +19,9 @@ approximately 1,667 GPS fixes and 83,333 expected guardian updates per second
 across both screens combined. Count each expected fix once per guardian,
 including during navigation, and assess map and progress latency separately.
 
-Qualification starts at **1,000 buses for five minutes**, then **5,000 buses for
-15 minutes**, at an approved time, not morning and afternoon. The 5,000-bus stage
-offers 1.5 million GPS fixes and 75 million guardian viewing intervals overall
+Qualification is one **5,000-bus run for 15 minutes** at full load. There is
+no preliminary fleet stage or required time of day. The run offers
+1.5 million GPS fixes and 75 million guardian viewing intervals overall
 (37.5 million per screen under the balanced mix).
 `node scripts/production-capacity.mjs plan 5000` describes the offline plan; it
 does not dispatch traffic or prove capacity. Estimate costs and obtain the

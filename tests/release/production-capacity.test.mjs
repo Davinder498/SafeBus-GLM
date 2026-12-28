@@ -14,19 +14,8 @@ import {
   productionCapacityCli,
 } from '../../scripts/production-capacity.mjs';
 
-test('production qualification uses exactly 1,000 and 5,000 buses, one visible screen per guardian and revised durations', async () => {
-  const first = productionStage(1000);
+test('one 5,000-bus run measures 15 minutes with one visible screen per guardian', async () => {
   const final = productionStage(5000);
-  assert.deepEqual(
-    [
-      first.seconds,
-      first.guardians,
-      first.openGuardianViews,
-      first.gpsOffered,
-      first.fixesPerSurface,
-    ],
-    [300, 50000, 50000, 100000, 2500000],
-  );
   assert.deepEqual(
     [
       final.seconds,
@@ -37,17 +26,15 @@ test('production qualification uses exactly 1,000 and 5,000 buses, one visible s
     ],
     [900, 250000, 250000, 1500000, 37500000],
   );
-  assert.deepEqual([first.guardianFixes, final.guardianFixes], [5000000, 75000000]);
-  assert.deepEqual([first.switchingGuardians, final.switchingGuardians], [10000, 50000]);
-  assert.equal(first.minimumSyntheticAccounts, 51003);
+  assert.equal(final.guardianFixes, 75000000);
+  assert.equal(final.switchingGuardians, 50000);
   assert.equal(final.minimumSyntheticAccounts, 255003);
-  assert.equal(first.previous, null);
-  assert.equal(final.previous, 1000);
+  assert.equal(final.previous, null);
   assert.equal(final.project, SOURCE_REF);
-  for (const invalid of [10, 100, 500, 10000, '5000'])
+  for (const invalid of [10, 100, 500, 1000, 10000, '5000'])
     assert.throws(() => productionStage(invalid));
   assert.deepEqual(await productionCapacityCli(['plan', '5000']), final);
-  await assert.rejects(productionCapacityCli(['plan', '500']));
+  await assert.rejects(productionCapacityCli(['plan', '1000']));
 });
 
 test('costs require every component and an approved exact stage with verified reserve and isolation', () => {
@@ -68,7 +55,7 @@ test('costs require every component and an approved exact stage with verified re
     ...quote,
     project: SOURCE_REF,
     buses: 5000,
-    previousReviewed: 1000,
+    previousReviewed: null,
     ownerApproved: true,
     quotasVerified: true,
     isolationVerified: true,
@@ -81,7 +68,7 @@ test('costs require every component and an approved exact stage with verified re
     { project: HOSTED_REF },
     { project: TARGET_REF },
     { buses: 1000 },
-    { previousReviewed: 500 },
+    { previousReviewed: 1000 },
     { ownerApproved: false },
     { quotasVerified: false },
     { isolationVerified: false },
@@ -139,22 +126,20 @@ test('count each expected fix once and distinguish capture, commit, and view tim
 });
 
 test('each GPS interval has one visible screen per phone, including opposing switches', () => {
-  for (const buses of [1000, 5000]) {
-    const plan = productionStage(buses);
-    const schedules = Array.from({ length: 50 }, (_, seat) => guardianSchedule(seat, plan.cycles));
-    assert.equal(schedules.filter((parts) => parts.length === 2).length, 10);
-    for (let sequence = 1; sequence <= plan.cycles; sequence++) {
-      const counts = { map: 0, progress: 0 };
-      for (const parts of schedules) {
-        const visible = parts.filter(
-          (part) => sequence >= part.firstSequence && sequence < part.firstSequence + part.slots,
-        );
-        assert.equal(visible.length, 1);
-        counts[visible[0].surface]++;
-      }
-      assert.equal(counts.map * buses, plan.concurrentPerSurface);
-      assert.equal(counts.progress * buses, plan.concurrentPerSurface);
+  const plan = productionStage(5000);
+  const schedules = Array.from({ length: 50 }, (_, seat) => guardianSchedule(seat, plan.cycles));
+  assert.equal(schedules.filter((parts) => parts.length === 2).length, 10);
+  for (let sequence = 1; sequence <= plan.cycles; sequence++) {
+    const counts = { map: 0, progress: 0 };
+    for (const parts of schedules) {
+      const visible = parts.filter(
+        (part) => sequence >= part.firstSequence && sequence < part.firstSequence + part.slots,
+      );
+      assert.equal(visible.length, 1);
+      counts[visible[0].surface]++;
     }
+    assert.equal(counts.map * plan.buses, plan.concurrentPerSurface);
+    assert.equal(counts.progress * plan.buses, plan.concurrentPerSurface);
   }
 });
 
@@ -247,16 +232,16 @@ function evidence(plan, reports) {
 }
 
 test('one identity per seat, without gaps, double counting or switching authorities', () => {
-  const plan = productionStage(1000);
+  const plan = productionStage(5000);
   const result = reconcileGuardianViews(plan, views(plan));
   assert.throws(
     () => reconcileGuardianViews(plan, [{ ...views(plan).next().value, maxHealthyGapMs: 0 }]),
     /INVALID/,
   );
-  assert.equal(result.activeGuardians, 50000);
-  assert.equal(result.switches, 10000);
-  assert.equal(result.totals.map.guardians, 30000);
-  assert.equal(result.totals.progress.slots, 2500000);
+  assert.equal(result.activeGuardians, 250000);
+  assert.equal(result.switches, 50000);
+  assert.equal(result.totals.map.guardians, 150000);
+  assert.equal(result.totals.progress.slots, 37500000);
   assert.equal(result.totals.map.slots + result.totals.progress.slots, plan.guardianFixes);
   assert.equal(result.worstAuthority.map.ratio, 1);
   const [first, second] = views(plan);
@@ -296,7 +281,7 @@ test('one identity per seat, without gaps, double counting or switching authorit
 });
 
 test('qualification does not confuse map, progress, device rendering or admin evidence', () => {
-  const plan = productionStage(1000);
+  const plan = productionStage(5000);
   assert.equal(productionStageResult(plan, evidence(plan, views(plan))).acceptedEvidence, true);
   const noProgress = evidence(
     plan,
@@ -327,7 +312,7 @@ test('qualification does not confuse map, progress, device rendering or admin ev
 });
 
 test('a single blind phone cannot hide behind aggregate delivery rates', () => {
-  const plan = productionStage(1000);
+  const plan = productionStage(5000);
   const reports = views(plan, (report) =>
     report.bus === 0 && report.seat === 10
       ? {
@@ -347,7 +332,7 @@ test('a single blind phone cannot hide behind aggregate delivery rates', () => {
 });
 
 test('healthy gap evidence includes the start, navigation, and final interval', () => {
-  const plan = productionStage(1000);
+  const plan = productionStage(5000);
   const [phone] = views(plan);
   const boundary = phone.segments[1].firstSequence;
   const withGaps = (missingSequences, maxHealthyGapMs = 9000) => ({
@@ -368,10 +353,10 @@ test('healthy gap evidence includes the start, navigation, and final interval', 
   for (const bad of [
     withGaps([1, 2, 3, 4]),
     withGaps([boundary - 1, boundary, boundary + 1]),
-    withGaps([98, 99, 100]),
+    withGaps([plan.cycles - 2, plan.cycles - 1, plan.cycles]),
     withGaps([boundary], 0),
     withGaps([1, 1]),
-    withGaps([101]),
+    withGaps([plan.cycles + 1]),
     { ...withGaps([1]), missingSequences: [] },
   ])
     assert.throws(() => reconcileGuardianViews(plan, [bad]), /INVALID_GAP_EVIDENCE/);
