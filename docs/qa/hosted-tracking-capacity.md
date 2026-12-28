@@ -56,7 +56,23 @@ authorized administrator views. Require at least 99% of fixes to reach each
 guardian surface within three seconds of capture and no healthy viewer more than
 ten seconds behind. A 15-minute pass demonstrates only the tested conditions.
 
-## Delivery release and rollback (not deployed)
+## Delivery release and rollback (database installed, relay not live)
+
+On 2026-12-28, [protected release 52219689374](https://github.com/Davinder498/SafeBus-GLM/actions/runs/52219689374)
+installed both pinned changes on production. The install and reverse rehearsal,
+encrypted recovery upload, commit, installation receipt and fresh-connection
+verification passed. Read-only inspection confirmed 16 enabled triggers and
+the guardian and admin functions. Do not rerun the install. The source files
+remain under pending; this evidence covers only that pair.
+
+The relay role `safebus_tracking_fanout` remains `NOLOGIN`. The startup check
+also rejects effective `PUBLIC` access to ten functions and two tables in the
+provider-owned `net` schema. The release operator cannot change schema usage.
+Resolve this with the provider before provisioning a login. Do not relax the
+role check. Enabling login changes the recovery fingerprint; restore
+the reviewed role state before database rollback. GET on the live path returned HTML and the Android
+preflight returned 200 rather than 204. No fleet stage or real-device
+delivery was measured.
 
 One active Android trip requests a fix every three seconds. The existing encrypted
 queue uploads valid samples and retries outages. A location commit wakes the relay
@@ -68,7 +84,7 @@ session and MFA checks. The legacy fallback and control-data verification timers
 are not live-delivery evidence. A slower/offline phone is not a passing sample.
 
 1. Review the actual hosted schema, recovery point, locks and trigger ownership.
-   Verify shared bus tracking and shared progress, then the pending
+   Verify shared bus tracking and shared progress, then the pinned
    `20261130120000_tracking_fanout.sql` including both commit triggers, then
    `20261227183000_live_trip_delivery.sql`. Rehearse only the missing
    forward changes in a protected rollback transaction. Check the provider-owned
