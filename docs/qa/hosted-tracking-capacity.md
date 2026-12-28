@@ -2,8 +2,11 @@
 
 ## Current production qualification direction
 
-The owner authorized the existing production project for this specific capacity
-test. The separate hosted project below is no longer the intended test target.
+The owner authorized the existing **BusSafe production Supabase project** only
+for the controlled 5,000-bus, 250,000-guardian, 15-minute qualification. No
+other production load test is authorized. This supersedes earlier blanket load
+restrictions only for that run. Preserve all release and spending gates.
+The separate hosted project below is no longer the intended test target.
 The historical hosted-only commands, credentials, isolation and cleanup rules
 below remain pinned to that separate target and **must not be reused against
 production**. No production fixture writer or cleanup authorization is implied.

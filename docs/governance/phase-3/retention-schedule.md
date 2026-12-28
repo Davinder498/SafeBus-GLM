@@ -1,8 +1,14 @@
 # SafeBus Retention and Disposal Schedule
 
+**Current GPS direction:** Routine GPS history retention is **two days**. This
+supersedes the 30-day raw GPS period in the historical approval and draft below,
+not other record classes, holds, decision records or binding requirements.
+This is not evidence of deployed cleanup or permission to activate deletion.
+Verify the actual policy, preservation coverage and protected rollout first.
+
 **Status:** Owner selected lawful disposal defaults; full application worker prepared. Hosted installation, activation and provider acceptance remain pending.
 **Owner:** Business Privacy Lead with Customer / Engineering / Operations
-**Last updated:** 2026-11-05
+**Historical baseline:** 2026-11-05
 
 **Fresh observation, 2026-11-05:** The column-reference correction is installed.
 All twelve latest recorded policy runs completed successfully in dry-run mode
@@ -19,9 +25,9 @@ The owner subsequently requested completion across the disposal schedule. The
 the remaining application paths. The defaults remain subject to applicable
 minimums and customer instructions; code and merge do not activate deletion.
 
-| Approved class | Trigger and period |
+| Approved class (2026-11-05 baseline) | Trigger and period |
 | --- | --- |
-| Routine GPS | 30 days after both recording and receipt |
+| Routine GPS | Two days after both recording and receipt (previously 30 days) |
 | Pickup/drop-off, weather/traffic exceptions and operational statuses | 395 days after trip end, extended for late receipt/update |
 | Standalone service announcements | 395 days after explicit resolution; unresolved records remain |
 | Inbox copies | 90 days after creation, while delivery dependencies are respected |
@@ -72,7 +78,7 @@ destructive execution must remain disabled until they do and acceptance passes.
 | Ended/revoked bus credentials / `bus_tracking_sessions` | 30 days after applicable expiry/end                                  | Delete stored hashed session records; secret/token revocation separately verified                                                                         |
 | Completed dispatch / `bus_run_dispatches`               | 395 days (approximately 13 months) after completion/cancellation     | Delete before parent trip where required                                                                                                                  |
 | Completed/cancelled trip / `trip_records`               | 395 days (approximately 13 months) after end                         | Delete dependencies; preserve scoped legal/records exceptions                                                                                             |
-| Raw bus location / `raw_location_history`               | 30 days from relevant event timestamp                                | Delete after approved purpose/hold assessment; no downsampling/partitioning job is proved by this draft                                                   |
+| Raw bus location / `raw_location_history`               | Two days (supersedes 30-day draft)                                   | Delete after approved purpose/hold assessment; no downsampling/partitioning job is proved by this draft                                                   |
 | Terminal email delivery / `notifications`               | 90 days after terminal state                                         | Delete; confirm provider queue/log retention                                                                                                              |
 | Audit records / `audit_records`                         | 730 days (approximately 24 months) from event                        | Remove identifying fields where allowed; assess whether residual action/time data remain identifying                                                      |
 | Abuse counters / `rate_limit_buckets`                   | 2 days from relevant window                                          | Delete scoped expired counters                                                                                                                            |

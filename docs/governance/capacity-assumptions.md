@@ -25,9 +25,17 @@ no preliminary fleet stage or required time of day. The run offers
 (37.5 million per screen under the balanced mix).
 `node scripts/production-capacity.mjs plan 5000` describes the offline plan; it
 does not dispatch traffic or prove capacity. Estimate costs and obtain the
-approved stage spending limit before paid traffic. Keep the previous 10,000-bus
-architectural objective and the modeled scenarios below as sensitivity cases,
-not evidence that the current application meets either fleet size.
+approved stage spending limit before paid traffic.
+
+Design for 10,000 buses and 500,000 concurrent guardians. Smaller fleet models
+are sensitivity cases only, not qualification stages. Neither target is proven
+by estimates. Share authorized bus-level work, enforce revocation immediately
+and bound queues and retries. Avoid per-viewer polling and repeated identical
+queries. Test bursts, reconnects, isolation, latest-location correctness and cost.
+Keep [two days of GPS history](phase-3/retention-schedule.md) with reliable
+cleanup, separate from operational, audit, security, notification and contractual
+records. Check retention obligations and dependencies before changing storage
+or deletion. Prioritize live service.
 
 ## Current qualification preparation — 2026-11-17
 
@@ -70,13 +78,12 @@ estimates remain unchanged. At 10,000 buses, all-map traffic is 200,000 RPCs/s;
 all-summary is 33,333.33 RPCs/s. These are arithmetic, not measured throughput.
 See the [bounded execution proposal](../qa/capacity-qualification-2026-11-17.md).
 
-## Current owner direction — 2026-11-10
+## Historical planning assumptions — 2026-11-10
 
 Fleet scope is 5,000–10,000 buses, superseding the commercial closure tracker's
 25,000-bus entry. The upper planning bound below stays 10,000; `fleet5000` now
-provides an explicit intermediate sensitivity case. Guardian concurrency remains
-unconfirmed for the commercial scope. Older registered-user and concurrency inputs
-below remain sensitivity assumptions, not demonstrated capacity.
+provides an explicit intermediate sensitivity case. The targets above supersede older concurrency
+estimates. Models are not proof of capacity.
 
 Guardian home now has a prepared 30–35 second check policy with rate-limited live
 hints, hidden/offline cancellation and failure backoff. Live maps retain frequent
@@ -145,7 +152,7 @@ The machine-readable input is [capacity-workload.json](capacity-workload.json).
 | Peak notification deliveries |                        6,667/second | Fifteen-minute student-event wave; two guardians and three enabled channels per event             |
 | Reconnect event              | 50% of buses offline for 15 minutes | Three-second collection is the model while offline; actual device capture may differ               |
 | Recovery window              |                           5 minutes | Proposed backlog-drain objective; per-device pacing does not establish this fleet recovery time   |
-| History sensitivity          |                             30 days | Existing draft retention schedule; not approved or proven to be executing                         |
+| Historical sensitivity only | 30 days | Comparison only; current routine GPS retention is two days |
 
 The native collector is configured for the three-second capacity target. This
 documentation and workload input were corrected with `TrackingCadence`; pacing
@@ -203,7 +210,7 @@ device behavior. Reconnect burst timing and queue durability require separate
 physical-device tests. Disk estimates need actual tuple/index/WAL sizes and a verified
 retention policy; raw event count alone does not establish storage GB or cost.
 
-## Synthetic test stages
+## Historical synthetic scenarios (not required qualification stages)
 
 | Scenario  | Active buses | Tenants | Concurrent users | Purpose                                                               |
 | --------- | -----------: | ------: | ---------------: | --------------------------------------------------------------------- |
@@ -218,7 +225,7 @@ The local simulator samples rates only. It does not instantiate this many
 clients, sessions or database rows. Hosted test stages and their durations must
 be approved separately; they are not new commercial stage ceilings.
 
-## Proposed acceptance criteria for a future hosted run
+## Historical proposed criteria (superseded for current qualification)
 
 These are review proposals, not promises or observed results. Fix thresholds
 before a paid run rather than changing them to pass afterwards.

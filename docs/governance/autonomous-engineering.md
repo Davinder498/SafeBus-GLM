@@ -9,6 +9,23 @@ resumes after it is recorded. The request includes the exact change, test
 result and approval link. Status reports cover the result, release state and
 any remaining owner action.
 
+## Standing account and verification scope (2026-10-28)
+
+Use the existing SafeBus GitHub, Supabase, Netlify and Stripe accounts for
+authorized work. Confirm identity, permissions, project, target environment and
+recovery requirements. Use only granted access; report actual access problems.
+This does not permit spending, releasing without approval or accessing other
+projects. The 2026-11-24 [delivery decision](decision-log.md#dl-026--authorize-autonomous-engineering-delivery)
+delegates engineering, not human approval.
+
+Define and verify permitted events, channels, data boundaries and failure cases
+for each affected platform, school authority or transportation administrator,
+driver and guardian. Check any legacy school scope without granting new access.
+A public smoke test or mocked inbox does not verify source-event delivery.
+For mobile or native changes, run `pnpm --filter @safebus/mobile build` before
+`pnpm --filter @safebus/mobile cap:sync`. Repeat after relevant edits. Neither
+step proves installation, publication or physical-device behavior.
+
 ## One-time GitHub owner settings
 
 | Location | Setting |

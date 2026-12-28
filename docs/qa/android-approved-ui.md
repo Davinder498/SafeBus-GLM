@@ -5,6 +5,17 @@ sign-in error copy, and a combined implementation. This supersedes sequential
 page delivery for this change. Generated previews are design references, not
 screenshots or new policy text. Preserve all existing role/security/trip rules.
 
+## Approval scope
+
+For material Android redesigns, consult official Android guidance, review both
+roles across the app and obtain owner approval of a complete page mockup with
+role differences, loading and errors before implementation. Present one page
+at a time unless coordinated work is approved. This narrows the 2026-11-18
+procedure: minor fixes within an approved design need targeted verification,
+not new boards. Push or merge permission does not approve a redesign. Preserve
+legal text, notification choices and permissions. Report source review, visual
+inspection, automated tests and device evidence separately.
+
 ## Acceptance map
 
 - Guardian roots: Home (current status), Buses (assignments/stops), Alerts, Account.
