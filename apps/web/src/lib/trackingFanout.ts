@@ -5,6 +5,7 @@ import type {
 } from '@/types/guardianLiveBusLocation';
 
 declare const __SAFEBUS_CAPACITY_FANOUT_ORIGINS__: string[];
+declare const __SAFEBUS_CENTRIFUGO_PILOT__: boolean;
 
 declare const __SAFEBUS_LIVE_ORIGIN__: string;
 const liveOrigin = typeof __SAFEBUS_LIVE_ORIGIN__ === 'string' ? __SAFEBUS_LIVE_ORIGIN__ : '';
@@ -14,6 +15,13 @@ export const TRACKING_FANOUT_ENABLED = Boolean(
   (typeof __SAFEBUS_CAPACITY_FANOUT_ORIGINS__ !== 'undefined' &&
     __SAFEBUS_CAPACITY_FANOUT_ORIGINS__.includes(appOrigin)),
 );
+const CENTRIFUGO_PILOT_ENABLED =
+  typeof __SAFEBUS_CENTRIFUGO_PILOT__ !== 'undefined' &&
+  __SAFEBUS_CENTRIFUGO_PILOT__ === true &&
+  typeof __SAFEBUS_CAPACITY_FANOUT_ORIGINS__ !== 'undefined' &&
+  __SAFEBUS_CAPACITY_FANOUT_ORIGINS__.includes(appOrigin) &&
+  !liveOrigin;
+const BUS_TOPIC = /^safebus:bus:[a-f0-9]{64}$/;
 export const TRACKING_FANOUT_PATH = (liveOrigin || '') + '/tracking/live';
 /** Matches the existing administrative and guardian two-minute GPS boundary. */
 export const LOCATION_FRESH_MS = 120_000;
@@ -310,8 +318,233 @@ export interface FanoutStreamOptions {
   random?: () => number;
 }
 
+const CENT_SESSION_PATH = '/tracking/centrifugo/session';
+const CENT_STREAM_PATH = '/tracking/centrifugo/stream';
+const streamFrameLimit = 128_000;
+
+type PilotGrant = {
+  token: string;
+  expiresAt: number;
+  channel: string;
+  snapshot: FanoutSnapshot;
+};
+function objectValue(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function parsePilotGrant(value: unknown, topic: string): PilotGrant {
+  if (!objectValue(value) || !objectValue(value.channels) ||
+      Object.keys(value.channels).length !== 1 ||
+      typeof value.token !== 'string' || value.token.length > 4096 ||
+      !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value.token) ||
+      typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt) ||
+      value.expiresAt * 1000 <= Date.now() + 2000 ||
+      value.expiresAt * 1000 > Date.now() + 310_000 ||
+      !Array.isArray(value.snapshots) || value.snapshots.length !== 1)
+    throw new Error('Invalid tracking grant');
+  const channel = value.channels[topic];
+  const prefix = 'safebus-guardian-' + topic.slice(-64) + '-';
+  if (typeof channel !== 'string' || !channel.startsWith(prefix) ||
+      !/^[a-f0-9]{32}$/.test(channel.slice(prefix.length)))
+    throw new Error('Invalid tracking channel');
+  const snapshot = parseFanoutSnapshot(JSON.stringify(value.snapshots[0]));
+  if (!snapshot || snapshot.topic !== topic) throw new Error('Invalid tracking snapshot');
+  return { token: value.token, expiresAt: value.expiresAt, channel, snapshot };
+}
+
+class PilotDenied extends Error {}
+class PilotRevoked extends Error {}
+
+// Each connection receives a dedicated tracking token. The Supabase bearer
+// is sent only to the existing same-origin, authorized session endpoint.
+async function readPilotGrant(
+  options: FanoutStreamOptions, topic: string, signal: AbortSignal,
+): Promise<PilotGrant> {
+  const token = await options.getAccessToken();
+  if (!token) throw new PilotDenied();
+  if (signal.aborted) throw new Error('Connection cancelled');
+  const response = await (options.fetchImpl ?? fetch)(CENT_SESSION_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: JSON.stringify({ topics: [topic] }),
+    cache: 'no-store', credentials: 'omit', redirect: 'error', signal,
+  });
+  if (response.status === 401 || response.status === 403) throw new PilotDenied();
+  if (!response.ok || !response.body ||
+      !response.headers.get('Content-Type')?.toLowerCase().startsWith('application/json'))
+    throw new Error('Tracking grant unavailable');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let data = '';
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 65_536) throw new Error('Tracking grant exceeds limit');
+      data += decoder.decode(value, { stream: true });
+    }
+    return parsePilotGrant(JSON.parse(data + decoder.decode()), topic);
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+function pilotDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    function finish() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener('abort', finish, { once: true });
+    if (signal.aborted) finish();
+  });
+}
+
+/** Isolated single-bus guardian pilot. Centrifugo's unidirectional protocol
+ * sends newline-delimited JSON. No client subscribe/publish command is used.
+ * The second authorized snapshot, read AFTER the connect frame, closes the
+ * initial snapshot/subscribe race; earlier buffered publications cannot roll
+ * the map backwards. Existing SSE remains the default for every other build. */
+export async function runCentrifugoTracking(options: FanoutStreamOptions): Promise<void> {
+  const { topics, handlers, signal, fetchImpl = fetch, random = Math.random,
+    retryBaseMs = 1000, retryMaxMs = 30000 } = options;
+  const topic = topics[0];
+  if (topics.length !== 1 || !topic || !BUS_TOPIC.test(topic) || signal.aborted) return;
+  let attempts = 0;
+  let latestVersion = options.sinceVersion ?? 0;
+  let latest: FanoutSnapshot | undefined;
+  handlers.onState('connecting');
+
+  function deliver(snapshot: FanoutSnapshot): boolean {
+    if (snapshot.topic !== topic || snapshot.version < latestVersion) return false;
+    if (latest && snapshot.version === latest.version && snapshot.locationState === 'fresh' &&
+        (latest.locationState !== 'fresh' || latest.latitude !== snapshot.latitude ||
+          latest.longitude !== snapshot.longitude)) return false;
+    if (latest?.recordedAt && snapshot.recordedAt &&
+        Date.parse(snapshot.recordedAt) < Date.parse(latest.recordedAt) &&
+        snapshot.locationState === 'fresh') return false;
+    latestVersion = snapshot.version;
+    latest = snapshot;
+    handlers.onSnapshot(snapshot);
+    return true;
+  }
+
+  while (!signal.aborted) {
+    const request = new AbortController();
+    const abort = () => request.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    let watchdog = setTimeout(abort, 8000);
+    let renewal: ReturnType<typeof setTimeout> | undefined;
+    let renew = false;
+    let fallbackSent = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const grant = await readPilotGrant(options, topic, request.signal);
+      const remaining = grant.expiresAt * 1000 - Date.now();
+      const advance = Math.min(15_000 + Math.floor(random() * 15_000), remaining / 3);
+      renewal = setTimeout(() => { renew = true; abort(); }, Math.max(250, remaining - advance));
+      const response = await fetchImpl(CENT_STREAM_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: grant.token }),
+        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: request.signal,
+      });
+      if (response.status === 401 || response.status === 403) throw new PilotRevoked();
+      if (!response.ok || !response.body) throw new Error('Tracking stream unavailable');
+      reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      let buffer = '';
+      let connected = false;
+      while (!request.signal.aborted && !signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error('Tracking stream closed');
+        if (request.signal.aborted || signal.aborted) break;
+        buffer += decoder.decode(value, { stream: true });
+        let end = buffer.indexOf('\n');
+        while (end !== -1) {
+          if (end > streamFrameLimit) throw new Error('Tracking frame exceeds limit');
+          const line = buffer.slice(0, end);
+          buffer = buffer.slice(end + 1);
+          end = buffer.indexOf('\n');
+          const frame: unknown = JSON.parse(line);
+          if (!objectValue(frame)) throw new Error('Invalid tracking frame');
+          if ('disconnect' in frame || 'unsubscribe' in frame)
+            throw new PilotRevoked();
+          if (!connected) {
+            if (!objectValue(frame.connect) || !objectValue(frame.connect.subs) ||
+                Object.keys(frame.connect.subs).length !== 1 ||
+                !Object.hasOwn(frame.connect.subs, grant.channel))
+              throw new Error('Tracking subscription not authorized');
+            // No positions are rendered until a fresh session grant confirms
+            // the same channel generation after the subscription is active.
+            const confirmed = await readPilotGrant(options, topic, request.signal);
+            if (request.signal.aborted || signal.aborted) break;
+            if (confirmed.channel !== grant.channel) throw new PilotRevoked();
+            // A confirmation can return a shorter grant. Never let an existing
+            // connection outlive either of its fresh authorization decisions.
+            if (confirmed.expiresAt < grant.expiresAt) {
+              clearTimeout(renewal);
+              renewal = setTimeout(() => { renew = true; abort(); },
+                Math.max(0, confirmed.expiresAt * 1000 - Date.now() - 1000));
+            }
+            if (!deliver(confirmed.snapshot)) throw new Error('Snapshot regressed');
+            connected = true;
+            attempts = 0;
+            handlers.onState('connected');
+          } else if ('pub' in frame) {
+            if (frame.channel !== grant.channel || !objectValue(frame.pub))
+              throw new PilotRevoked();
+            const snapshot = parseFanoutSnapshot(JSON.stringify(frame.pub.data));
+            if (!snapshot || snapshot.topic !== topic) throw new PilotRevoked();
+            deliver(snapshot);
+          } else if (Object.keys(frame).length !== 0) {
+            throw new Error('Unexpected tracking frame');
+          }
+          clearTimeout(watchdog);
+          watchdog = setTimeout(abort, 35_000);
+          if (request.signal.aborted || signal.aborted) break;
+        }
+        if (buffer.length > streamFrameLimit) throw new Error('Tracking frame exceeds limit');
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof PilotDenied) {
+        handlers.onFallback('unauthorized');
+        handlers.onState('unavailable');
+        return;
+      }
+      fallbackSent = true;
+      if (error instanceof PilotRevoked) {
+        handlers.onFallback('permissions_changed');
+      } else {
+        handlers.onFallback(renew ? 'authorization_expired' : 'tracking_unavailable');
+      }
+    } finally {
+      clearTimeout(watchdog);
+      clearTimeout(renewal);
+      signal.removeEventListener('abort', abort);
+      request.abort();
+      void reader?.cancel().catch(() => {});
+    }
+    if (signal.aborted) return;
+    // Handles both silent expiry and a read loop ended by the renewal timer.
+    if (!fallbackSent) handlers.onFallback(renew ? 'authorization_expired' : 'tracking_unavailable');
+    handlers.onState('reconnecting');
+    attempts = Math.min(attempts + 1, 8);
+    const delay = Math.min(retryMaxMs, retryBaseMs * 2 ** (attempts - 1));
+    await pilotDelay(delay + Math.floor(random() * Math.max(250, delay / 4)), signal);
+  }
+}
+
 /** Fetch-based SSE so the bearer token never enters a URL or a log. */
 export async function runTrackingFanout(options: FanoutStreamOptions): Promise<void> {
+  if (CENTRIFUGO_PILOT_ENABLED && options.path === undefined &&
+      options.topics.length === 1 && BUS_TOPIC.test(options.topics[0] ?? '')) {
+    return runCentrifugoTracking(options);
+  }
   const {
     topics,
     getAccessToken,
@@ -517,3 +750,4 @@ export async function runAdminTracking(input: AdminTrackingSubscription): Promis
     },
   });
 }
+
