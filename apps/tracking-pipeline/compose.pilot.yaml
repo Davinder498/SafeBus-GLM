@@ -4,6 +4,7 @@ services:
   snapshot-pilot:
     build:
       context: ${SAFEBUS_PIPELINE_SOURCE:?set reviewed local repository path}/apps/tracking-pipeline
+      target: broker
     user: "10001:10001"
     environment:
       SAFEBUS_PIPELINE_MODE: isolated-pilot
