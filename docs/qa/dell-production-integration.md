@@ -26,38 +26,65 @@ functional integration only. Existing direct writer and production clients
 are unchanged. The normal Centrifugo pilot remains restricted to the reviewed
 hosted-capacity project.
 
-## Before running
+## Protected activation (prepared, not yet run)
 
 Follow [protected production procedures](existing-project-security-rehearsal.md)
-and [capacity controls](hosted-tracking-capacity.md). The owner approved
-the project and a one-bus integration; the following release work is still
-required and is not performed by this branch:
+and [capacity controls](hosted-tracking-capacity.md). The owner approved one
+marked QA district and subsequently approved retaining it in a **disabled**
+state, instead of immediately deleting records protected by existing retention
+triggers. The protected workflow `release-dell-integration.yml` now prepares
+one driver, 50 linked guardians and one signed-in unlinked guardian, a dedicated
+demo district, school, bus, route and trip. It uses the Auth Admin API only in
+the reviewed protected GitHub job. No administrator identity from another
+tenant is used, no real emails, students, push devices or Stripe requests are
+created. The internally marked synthetic agreement and one-bus trial projection
+are test gate state only, not executed legal receipts or actual billing.
 
-1. Review and merge the exact code head after required checks pass. Create
-   and review a protected production fixture/cleanup release; do not use the
-   recovery-only fixture writer or delete all test rows. Take verified
-   encrypted recovery evidence using the approved production release process.
-2. Through the protected release, create one uniquely identified synthetic
-   district, school, bus, route, trip, driver, and up to 50 explicitly linked
-   guardian Auth accounts. Create a separate negative-control account and
-   exact ownership manifest for every created object. Use unique random IDs,
-   no real children, no real emails, no notifications, no Stripe operations.
-   No new real customer traffic. Establish and review the FK-safe cleanup
-   for the manifest before committing any fixtures; don't disable triggers.
-3. Provision a short-lived private read gateway login using the standing
-   role/grant checks and approved credential delivery, not the relay or a
-   service role. Verify actual TLS, role, privileges and read-only behavior;
-   retain the explicit provider grant exception without expanding it. Keep
-   the credential out of chat, the repo, stdout, common environment files,
-   Docker's ingress/broker containers and public relay. Revoke on cleanup.
-4. Obtain fixture driver's token/device credential through the existing
-   authorized trip flow, and derive the exact opaque topic from authorized
-   application data. Create the same protected manifest for the writer and
-   gateway, valid for at most one hour; neither receives the actual tracking
-   token, passwords or device credential in this manifest.
+Prerequisites:
 
-The operator must supply the following exact JSON fields, derived from the
-protected fixture release (no values in Git):
+1. Review and merge the exact code head after required checks pass.
+2. Prepare the Dell host runtime and private signing/encryption key **before**
+   activation; the credential expires 45 minutes after fixture provisioning.
+3. In the repository's protected `production` environment, configure the
+   environment variable `SAFEBUS_DELL_INTEGRATION_PUBLIC_KEY` with a 3072-bit
+   or larger RSA public PEM generated on Dell. Keep the corresponding private
+   PEM on Dell's Linux filesystem, mode 0600; never upload it or use it as a
+   GitHub secret. Configure the production-environment secret
+   `SAFEBUS_DELL_INTEGRATION_SERVICE_ROLE_KEY` from the existing project's
+   server-only Auth-admin credential. Never paste it into chat. Reuse the
+   existing verified DB DSN, CA, publishable key and backup public key.
+4. Generate one UUID on Dell. Dispatch **Activate or retire Dell QA
+   integration** from main with mode `activate`, exact main commit SHA,
+   `run_uuid` equal to that UUID, and `ACTIVATE_DELL_QA` confirmation.
+   Complete the protected environment reviewer approval. The workflow
+   verifies reviewed code and target identity, checks scope and gateway login
+   are unused, uploads encrypted scoped recovery evidence before writes,
+   creates marker-owned accounts, then commits the bounded domain fixture
+   in one transaction only after its protection checks pass. The recovery
+   record establishes the run's prior absence and disabled gateway baseline;
+   it is not a full database backup. The workflow enables only the existing
+   gateway role, with a four-connection limit, SCRAM verifier, 45-minute
+   password expiry and real privilege/TLS probe. It adds no grants. An
+   activation failure attempts scoped retirement.
+5. Download the **encrypted** `dell-qa-credentials-<workflow-run-id>`
+   artifact onto Dell. The protected workflow never prints a password, JWT,
+   service role credential or DSN. On Dell, run
+   `node scripts/prepare-dell-credentials.mjs /absolute/artifact/path /absolute/private-key.pem /absolute/new/private-directory`
+   on the checked-out reviewed code; it verifies/decrypts the envelope, splits
+   private files, and removes the combined plaintext payload. Do not copy
+   these files to Windows mounts or the relay. Start the host services only
+   after their deployment isolation is verified. The artifact contains no
+   service-role key, and its one-day GitHub retention does not extend the
+   45-minute login expiry.
+
+The preparation helper produces `production-integration-scope.json`,
+`tracking-dsn`, `database-ca.pem`, `publishable-key` and
+`client-fixture.json` as separate owner-only read-only files. Provision each
+service with only its intended files via Linux credentials; the gateway alone
+gets the DB login. The client fixture contains only synthetic account
+credentials and issued trip/device tokens; it is not the public frontend.
+
+The protected fixture release constructs the following exact JSON fields (no values in Git):
 
 - `runId`, `tenantId`, `driverId`: UUIDs (driver is the Auth/profile UUID).
 - `guardianIds`: 1–50 distinct linked guardian Auth/profile UUIDs.
@@ -111,10 +138,16 @@ immediately for unexpected tenant, notifications, auth or DB errors, or
 resource exhaustion. Hold no real or production credentials in logs.
 Record only aggregate test evidence, not fixture passwords/JWTs.
 
-Stop integration services, close private sockets, disable/rotate the
-short-lived login, end the synthetic trip, and remove only the exact created
-manifest objects using reviewed cleanup. Verify every prior record remained
-unchanged and there are no test sessions, credentials or routes left for
-this run. Do not reset the database, change provider grants, enable billing,
+Stop integration services, close private sockets, and dispatch the same
+protected workflow with mode `retire`, the exact same run UUID, current main
+SHA and `RETIRE_DELL_QA`. Retire the fixture's gateway login, terminate only
+its gateway connections, revoke device/tracking/QR credentials, end the trip,
+mark links and bus inactive, disable the synthetic profiles and district and
+ban the exact marker-owned Auth accounts. Retain these marked synthetic
+records under the owner's approved retention process; do not delete guarded
+records or disable triggers. If a workflow is cancelled or retirement fails,
+run the protected retire operation immediately for that UUID; do not assume
+password expiry alone retires a district. Verify no active fixture access,
+no actual notification delivery, and no changes to pre-existing tenant data. Do not reset the database, change provider grants, enable billing,
 or activate public tracking. Report actual commit/transport evidence separately
 from future 5,000-bus qualification.

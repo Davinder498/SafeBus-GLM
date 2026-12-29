@@ -122,3 +122,43 @@ test('normal SQL writer never receives bearer; expired integration and API failu
   }});
   assert.equal((await writer.submit([{bearer:'Bearer token',fix:fix(1)}]))[0].status,200);
 });
+
+import {fixtureRun, gatewayDsn, scramVerifier, assertUnusedRole, enableRole, revokeRole, accountCount}
+  from '../../scripts/lib/dell-integration-release.mjs';
+test('protected fixture has exactly 52 marker-owned example.test accounts and rejects malformed identifiers',()=>{
+  const scope=fixtureRun('ab000000-0000-4000-8000-000000000001');
+  assert.equal(scope.emails.length,accountCount);
+  assert.equal(new Set(scope.emails).size,52);
+  assert.ok(scope.emails.every(e=>e.endsWith('@example.test')));
+  assert.throws(()=>fixtureRun("x';delete from auth.users"));
+});
+test('gateway credential targets only approved production direct/session pooler address',()=>{
+  const pw='Dl9!'+ 'a'.repeat(40);
+  const direct=gatewayDsn('postgres://postgres:old@db.ckrkfylsyihwouvesypm.supabase.co:5432/postgres',pw);
+  assert.equal(new URL(direct).username,'safebus_tracking_fanout');
+  const pooled=gatewayDsn('postgres://postgres.ckrkfylsyihwouvesypm:old@aws-0-ca-central-1.pooler.supabase.com:5432/postgres',pw);
+  assert.equal(new URL(pooled).username,'safebus_tracking_fanout.ckrkfylsyihwouvesypm');
+  for(const bad of ['postgres://postgres:old@db.other.supabase.co/postgres',
+    'postgres://postgres.ckrkfylsyihwouvesypm:old@test.pooler.supabase.com:6543/postgres',
+    'postgres://postgres:old@attacker.example/postgres'])assert.throws(()=>gatewayDsn(bad,pw));
+  assert.match(scramVerifier(pw,Buffer.alloc(16)),/^SCRAM-SHA-256\$4096:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/);
+  assert.ok(!scramVerifier(pw).includes(pw));
+});
+test('temporary gateway login accepts only an unused role and exact owned expiry; raw password never enters SQL',async()=>{
+  const expiry=Math.floor(Date.now()/1000)+60,pw='Dl9!'+ 'a'.repeat(40);
+  let state={login:false,limit:-1,expiry:null,config:null,restricted:true,connections:0};
+  const sql=[];
+  const db={query:async text=>{
+    sql.push(text);
+    if(text.startsWith('alter role')&&text.includes('nologin'))state={...state,login:false,limit:-1,expiry:Infinity,connections:0};
+    else if(text.startsWith('alter role'))state={...state,login:true,limit:4,expiry:new Date(expiry*1000)};
+    return {rows:[state]};
+  }};
+  await assertUnusedRole(db);await enableRole(db,pw,expiry);
+  assert.ok(sql.some(s=>s.includes('connection limit 4 password')&&s.includes('SCRAM-SHA-256')));
+  assert.ok(sql.every(s=>!s.includes(pw)));
+  await assert.rejects(enableRole(db,pw,expiry));
+  await assert.rejects(revokeRole(db,expiry+1));
+  await revokeRole(db,expiry);await assertUnusedRole(db);
+  assert.ok(sql.every(s=>!/^grant |^revoke /i.test(s)));
+});

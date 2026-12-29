@@ -51,6 +51,9 @@ Consult official technical documentation when needed.
   with up to 50 guardians on that project, under the same protected controls.
   Follow [Dell integration](docs/qa/dell-production-integration.md); this is not
   a second capacity qualification or approval to expose public listeners.
+  The owner approves retaining the marked QA district disabled after the
+  integration, with test accounts and tracking credentials retired through
+  protected procedures and ordinary retention rules unchanged.
 
 ## Security and customer experience
 
