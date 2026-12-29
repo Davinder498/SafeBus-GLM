@@ -1,10 +1,23 @@
+import { readFileSync } from 'node:fs';
+
 const projects = new Map([
   ['recovery', 'deladookciebwvqojhkv'],
   ['production', 'ckrkfylsyihwouvesypm'],
 ]);
 
-export function receiverConfig(env) {
-  const project = projects.get(env.SAFEBUS_RECEIVER_TARGET ?? 'recovery');
+export function receiverConfig(env, reviewed) {
+  const target = env.SAFEBUS_RECEIVER_TARGET ?? 'recovery';
+  const pilot = env.SAFEBUS_RECEIVER_PRIVATE_WRITER;
+  if (pilot !== undefined && (pilot !== '1' || target !== 'hosted-capacity'))
+    throw Error('Private writer requires isolated hosted-capacity target');
+  let project = projects.get(target);
+  if (target === 'hosted-capacity' && pilot === '1') {
+    const selected = reviewed ?? JSON.parse(readFileSync(
+      new URL('../../config/hosted-capacity.json', import.meta.url), 'utf8'));
+    const ref = selected.projectRef;
+    if (typeof ref === 'string' && /^[a-z0-9]{20}$/.test(ref) &&
+        ![...projects.values()].includes(ref)) project = ref;
+  }
   const url = env.SAFEBUS_RECEIVER_SUPABASE_URL;
   const key = env.SAFEBUS_RECEIVER_PUBLISHABLE_KEY;
   if (!project || url !== `https://${project}.supabase.co` || !key?.startsWith('sb_publishable_')) {
@@ -20,5 +33,6 @@ export function receiverConfig(env) {
       database.search || database.hash || !database.password || !['', '/', '/postgres'].includes(database.pathname)) {
     throw new Error('Invalid receiver database configuration');
   }
-  return {url, key, port, connectionString: database.href};
+  return {url, key, port, connectionString: database.href, ...(pilot === '1' ? { privateWriter: true } : {})};
 }
+
