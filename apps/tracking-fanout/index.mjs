@@ -7,6 +7,8 @@ import { fanoutConfig } from './config.mjs';
 import { gatewayDatabaseRoleAllowed } from './database-role.mjs';
 import { createFanoutDb } from './db.mjs';
 import { createSnapshotPilot } from './snapshot-pilot.mjs';
+import { createCentrifugoSessions, pilotEnabled } from './centrifugo-session.mjs';
+import { createCentrifugoPublisher } from './centrifugo-publisher.mjs';
 
 async function start() {
   // Mount only in the gateway unit. Keep the DSN out of both environments
@@ -17,6 +19,8 @@ async function start() {
   const dsn = (await readFile(directory + '/tracking-dsn', 'utf8')).trim();
   const config = fanoutConfig({ ...process.env, SAFEBUS_FANOUT_DATABASE_URL: dsn });
   const pilot = createSnapshotPilot(process.env);
+  const centEnabled = pilotEnabled(process.env);
+  const signingKey = centEnabled ? (await readFile(directory+'/centrifugo-signing-key','utf8')).trim() : null;
   const path = await privatePath(config.port, process.getuid?.());
   const caPath = process.env.SAFEBUS_FANOUT_DATABASE_CA;
   if (!caPath) throw new Error('Tracking database CA required');
@@ -53,6 +57,7 @@ async function start() {
   });
   let gateway;
   let db;
+  let sessions;
   try {
     if (!(await gatewayDatabaseRoleAllowed(pool))) {
       console.error('Fan-out database role failed the startup privilege check');
@@ -67,17 +72,24 @@ async function start() {
       connectionString: config.connectionString,
       ssl,
       checkListener: gatewayDatabaseRoleAllowed,
-      onTopic: (topic) => gateway.notify('topic', topic),
+      onTopic: (topic) => { gateway.notify('topic', topic); sessions?.markDirty(topic); },
       onAdmin: (event) => gateway.notify('admin', event),
-      onAccessChanged: (key) => gateway.notify('acl', key),
-      onDisconnect: () => gateway.disconnect(),
+      onAccessChanged: (key) => { gateway.notify('acl', key); sessions?.invalidate(key); },
+      onDisconnect: () => { sessions?.disconnected(); gateway.disconnect(); },
     });
+    if (centEnabled) {
+      const publisher = createCentrifugoPublisher();
+      sessions = createCentrifugoSessions({db,verify,signingKey,
+        publish:publisher.publish,disconnect:publisher.disconnect,maxConnections:config.maxConnections});
+    }
     gateway = serveGateway({
       db,
       verify,
       project: config.project,
       maxConnections: config.maxConnections,
       onAuthorizedSnapshot: pilot?.offer,
+      issueCentrifugoSession: sessions?.issue,
+      onPeerDisconnect: sessions?.disconnected,
     });
     // New grants, a changed provider baseline or a disabled login must stop
     // existing sessions too. Do not wait for all pool sockets to be recycled.
@@ -102,6 +114,7 @@ async function start() {
       process.removeListener('SIGTERM', stop);
       clearInterval(audit);
       pilot?.close();
+      sessions?.close();
       await gateway.close();
       await db.close();
       await pool.end();
@@ -110,6 +123,7 @@ async function start() {
     process.once('SIGTERM', stop);
   } catch (error) {
     pilot?.close();
+    sessions?.close();
     await gateway?.close();
     await db?.close();
     await pool.end();
