@@ -1,0 +1,18 @@
+# Separate optional overlay for a synthetic-data pilot. No public port.
+services:
+  gps-ingress-pilot:
+    build:
+      context: ${SAFEBUS_PIPELINE_SOURCE:?set reviewed local repository path}/apps/tracking-pipeline
+      target: gps-receiver
+    user: "10002:10002"
+    environment:
+      SAFEBUS_INGRESS_MODE: isolated-pilot
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 128
+    restart: "no"
+    volumes:
+      - ${SAFEBUS_INGRESS_SOCKET_DIR:?set private writer socket directory}:/run/safebus-ingress:ro
+    networks: [tracking]
