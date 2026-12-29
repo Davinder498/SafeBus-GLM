@@ -4,20 +4,20 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { decryptBackupFile } from './lib/security-backup.mjs';
+import { readDellPrivateKey } from './lib/dell-private-key.mjs';
 import { parseIntegrationScope, productionUrl, sha256 } from '../services/tracking-integration/scope.mjs';
 const [artifact,keyFile,destination]=process.argv.slice(2);
 let created=false;
 try{
   if(process.argv.length!==5||process.platform!=='linux'||process.getuid?.()===0||
      !path.isAbsolute(destination)||destination.startsWith('/mnt/'))throw Error('DELL_HOST_PATH');
-  const keyInfo=await fs.lstat(keyFile);
-  if(!keyInfo.isFile()||keyInfo.uid!==process.getuid()||(keyInfo.mode&0o077))throw Error('DELL_PRIVATE_KEY');
+  const privateKey=await readDellPrivateKey(keyFile);
   process.umask(0o077);
   await fs.mkdir(destination,{mode:0o700});created=true;
   const envelope=JSON.parse(await fs.readFile(path.join(artifact,'dell.envelope.json'),'utf8'));
   const receipt=JSON.parse(await fs.readFile(path.join(artifact,'activation.json'),'utf8'));
   const raw=path.join(destination,'payload.json');
-  await decryptBackupFile(path.join(artifact,'dell.enc'),raw,envelope,await fs.readFile(keyFile,'utf8'));
+  await decryptBackupFile(path.join(artifact,'dell.enc'),raw,envelope,privateKey);
   const value=JSON.parse(await fs.readFile(raw,'utf8'));
   const scope=parseIntegrationScope(value.scope);
   const dsn=new URL(value.gatewayDsn);

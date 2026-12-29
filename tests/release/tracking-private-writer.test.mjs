@@ -162,3 +162,27 @@ test('temporary gateway login accepts only an unused role and exact owned expiry
   await revokeRole(db,expiry);await assertUnusedRole(db);
   assert.ok(sql.every(s=>!/^grant |^revoke /i.test(s)));
 });
+
+import { mkdtemp, writeFile, chmod, symlink, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readDellPrivateKey } from '../../scripts/lib/dell-private-key.mjs';
+
+test('Dell key reader opens one private regular file and rejects symlinks and shared files',
+  { skip: process.platform !== 'linux' }, async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dell-private-key-'));
+    try {
+      const key = join(directory, 'test-key');
+      const fixture = 'fixture key content';
+      await writeFile(key, fixture, { mode: 0o600, flag: 'wx' });
+      assert.equal(await readDellPrivateKey(key), fixture);
+      const alias = join(directory, 'alias');
+      await symlink(key, alias);
+      await assert.rejects(readDellPrivateKey(alias));
+      await chmod(key, 0o644);
+      await assert.rejects(readDellPrivateKey(key), /DELL_PRIVATE_KEY/);
+      await assert.rejects(readDellPrivateKey(directory), /DELL_PRIVATE_KEY/);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
