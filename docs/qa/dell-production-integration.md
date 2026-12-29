@@ -45,6 +45,19 @@ Prerequisites:
 1. Review and merge the exact code head after required checks pass.
 2. Prepare the Dell host runtime and private signing/encryption key **before**
    activation; the credential expires 45 minutes after fixture provisioning.
+   Download the exact merged commit archive (GitHub Code → download ZIP at the
+   selected commit), unpack it under your Ubuntu home, **not** /mnt, and run
+   `pnpm install --frozen-lockfile` as your ordinary Ubuntu user from the
+   clean release archive. Run
+   `sudo bash apps/tracking-pipeline/dell-integration/host.sh prepare <exact-main-sha>`.
+   This installs dedicated non-login OS identities, copies the clean source
+   to a root-owned release directory, verifies positive and negative local
+   systemd network controls, validates Centrifugo configuration, prebuilds the
+   pinned images and checks the internal Docker bridge; it stops its own
+   containers afterwards. Do not activate if this fails. Existing containers
+   and volumes are not touched. The first installation may take several
+   minutes and needs disk space for the copied dependencies. A failed prepared
+   directory is left for inspection, not overwritten or reused.
 3. In the repository's protected `production` environment, configure the
    environment variable `SAFEBUS_DELL_INTEGRATION_PUBLIC_KEY` with a 3072-bit
    or larger RSA public PEM generated on Dell. Keep the corresponding private
@@ -73,12 +86,21 @@ Prerequisites:
    on the checked-out reviewed code; it verifies/decrypts the envelope, splits
    private files, and removes the combined plaintext payload. Do not copy
    these files to Windows mounts or the relay. Start the host services only
-   after their deployment isolation is verified. The artifact contains no
+   after their deployment isolation is verified. Run
+   `sudo bash /opt/safebus-dell-qa-<exact-main-sha>/apps/tracking-pipeline/dell-integration/host.sh run <exact-main-sha> /absolute/new/private-directory`.
+   The runner requires the SHA stamped by the encrypted activation artifact
+   to match the prepared code. The OS service manager loads the separate
+   credentials, with a loopback-only relay and cloud endpoint IP allowlists
+   for gateway and writer. It starts a separate internal Docker network
+   without published ports and invokes the bounded real-client runner using
+   only the fixture account credentials. The local QA services shut down
+   automatically (even on failure); protected cloud retirement is a separate
+   mandatory step. The artifact contains no
    service-role key, and its one-day GitHub retention does not extend the
    45-minute login expiry.
 
 The preparation helper produces `production-integration-scope.json`,
-`tracking-dsn`, `database-ca.pem`, `publishable-key` and
+`release-sha`, `tracking-dsn`, `database-ca.pem`, `publishable-key` and
 `client-fixture.json` as separate owner-only read-only files. Provision each
 service with only its intended files via Linux credentials; the gateway alone
 gets the DB login. The client fixture contains only synthetic account
@@ -128,10 +150,10 @@ service deployment for this integration, not a public Compose port mapping.
 
 ## Acceptance and stop
 
-Run one controlled end-to-end sequence (four fresh fixes at three-second
-cadence) and verify each RPC commit and stored final coordinates against the
+Run one controlled end-to-end sequence (one initial fix, three measured fixes at three-second
+cadence, one revocation-boundary fix, one final fix) and verify each RPC commit and stored final coordinates against the
 authorized guardian client, including progress/ETA where the fixture geometry
-supports it. Verify one shared read/publication per update after admissions,
+supports it. Verify one measured shared snapshot read per update after admissions and delivery of each publication,
 all 50 guardians, unrelated denied, unlink/revoke closes generation, old
 token cannot receive new data, and gateway loss stops delivery. Stop
 immediately for unexpected tenant, notifications, auth or DB errors, or

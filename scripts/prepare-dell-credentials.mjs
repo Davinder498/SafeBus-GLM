@@ -23,7 +23,7 @@ try{
   const dsn=new URL(value.gatewayDsn);
   if(value.version!==1||value.url!==productionUrl||!value.publishableKey?.startsWith('sb_publishable_')||
     !value.gatewayCa?.includes('-----BEGIN CERTIFICATE-----')||receipt?.gatewayVerified!==true||
-    receipt.sha!==value.sha||receipt.runId!==scope.runId||receipt.expiresAt!==scope.expiresAt||
+    !(/^[0-9a-f]{40}$/).test(value.sha)||receipt.sha!==value.sha||receipt.runId!==scope.runId||receipt.expiresAt!==scope.expiresAt||
     receipt.recipientSha256!==envelope.recipientSha256||scope.guardianIds.length!==50||
     !['safebus_tracking_fanout','safebus_tracking_fanout.ckrkfylsyihwouvesypm'].includes(dsn.username)||
     !dsn.password||!Array.isArray(value.accounts)||value.accounts.length!==52||
@@ -32,6 +32,7 @@ try{
     throw Error('DELL_CREDENTIAL_PACKAGE');
   async function write(name,content){await fs.writeFile(path.join(destination,name),content,{flag:'wx',mode:0o400});}
   await write('production-integration-scope.json',JSON.stringify(scope)+'\n');
+  await write('release-sha',value.sha+'\n');
   await write('tracking-dsn',value.gatewayDsn+'\n');
   await write('database-ca.pem',value.gatewayCa+'\n');
   await write('publishable-key',value.publishableKey+'\n');
