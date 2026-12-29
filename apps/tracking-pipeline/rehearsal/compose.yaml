@@ -6,7 +6,7 @@ services:
     volumes:
       - "${REHEARSAL_DIR:?private rehearsal directory}/valkey.conf:/rehearsal/valkey.conf:ro"
     healthcheck:
-      test: ["CMD-SHELL", "VALKEYCLI_AUTH=$$(awk '/^requirepass / {print $$2}' /rehearsal/valkey.conf) valkey-cli ping | grep -qx PONG"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(awk '/^requirepass / {print $$2}' /rehearsal/valkey.conf) valkey-cli ping | grep -qx PONG"]
       interval: 2s
       timeout: 2s
       retries: 20
