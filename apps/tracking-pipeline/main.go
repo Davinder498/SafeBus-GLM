@@ -92,8 +92,11 @@ func valid(s Snapshot, now time.Time) bool {
 	if !topicPattern.MatchString(s.Topic) ||
 		(s.Channel != "" && (!channelPattern.MatchString(s.Channel) || !strings.HasPrefix(s.Channel, "safebus-guardian-"+strings.TrimPrefix(s.Topic, "safebus:bus:")+"-"))) ||
 		!validProgress(s.Progress) || (s.Progress != nil && (s.LocationState != "fresh" || s.TripStatus != "active")) || s.Version <= 0 || s.Version > 9007199254740991 ||
-		s.BusNumber == "" || len(s.BusNumber) > 128 || (s.TripStatus != "active" && s.TripStatus != "paused") {
+		s.BusNumber == "" || len(s.BusNumber) > 128 || !contains(s.TripStatus, "active", "paused", "inactive") {
 		return false
+	}
+	if s.TripStatus == "inactive" {
+		return s.LocationState == "inactive" && s.Latitude == nil && s.Longitude == nil && s.AccuracyM == nil && s.Progress == nil
 	}
 	switch s.LocationState {
 	case "fresh":
