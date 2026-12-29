@@ -26,7 +26,7 @@ functional integration only. Existing direct writer and production clients
 are unchanged. The normal Centrifugo pilot remains restricted to the reviewed
 hosted-capacity project.
 
-## Protected activation (prepared, not yet run)
+## Protected activation and retirement
 
 Follow [protected production procedures](existing-project-security-rehearsal.md)
 and [capacity controls](hosted-tracking-capacity.md). The owner approved one
@@ -52,7 +52,9 @@ Prerequisites:
    `sudo bash apps/tracking-pipeline/dell-integration/host.sh prepare <exact-main-sha>`.
    This installs dedicated non-login OS identities, copies the clean source
    to a root-owned release directory, verifies positive and negative local
-   systemd network controls, validates Centrifugo configuration, prebuilds the
+   systemd network controls, tests the private credential loader in the real
+   gateway account and starts the actual scoped writer with an expiring dummy
+   manifest and no allowed IP networking, validates Centrifugo configuration, prebuilds the
    pinned images and checks the internal Docker bridge; it stops its own
    containers afterwards. Do not activate if this fails. Existing containers
    and volumes are not touched. The first installation may take several
@@ -118,10 +120,23 @@ The protected fixture release constructs the following exact JSON fields (no val
 Install the release-owned, read-only, non-shared
 `production-integration-scope.json` in each service's private
 `CREDENTIALS_DIRECTORY`. Do not configure from an unverified manifest.
+On Dell/WSL, systemd can present root-owned credentials as mode 0440 because
+the ACL mask appears in the group bits. The loader accepts that form only
+inside a protected systemd service credential directory; ordinary source
+credentials stay mode 0400. The prepare step exercises actual unit startup
+with dummy credentials; failures stop preparation. Fixed startup-stage
+labels in the journal help diagnose failures without exposing exceptions,
+DSNs or keys.
 Require separate OS users, protected socket directories, no public listeners
 or external reverse-proxy route, TLS to Supabase and existing resource bounds.
 The previous Docker overlays are strictly internal; adapt the reviewed Linux
 service deployment for this integration, not a public Compose port mapping.
+
+The first protected activation was retired successfully after both service
+processes rejected systemd’s root-owned 0440 scope credential. No QA account
+signed in; all 52 accounts and the gateway login were disabled. The failure
+was in host startup, not measured tracking capacity. Do not reuse retired
+credentials or create another retained fixture without owner authorization.
 
 ## Explicit opt-in settings
 

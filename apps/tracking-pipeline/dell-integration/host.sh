@@ -43,6 +43,11 @@ ensure_user(){
     [[ $(id -gn "$1") == "$2" && $(id -u "$1") -lt 1000 && $(getent passwd "$1" | cut -d: -f7) == /usr/sbin/nologin ]] || fail "Unexpected service account $1"
   else useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid "$2" "$1"; fi
 }
+common=(--quiet --collect -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes
+  -p PrivateTmp=yes -p ProtectProc=invisible -p ProtectKernelTunables=yes -p ProtectKernelModules=yes
+  -p ProtectControlGroups=yes -p 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6'
+  -p IPAddressDeny=any -p RuntimeMaxSec=1200 -p TimeoutStopSec=10 -p UMask=0077
+  -p MemoryMax=512M -p TasksMax=128 -p LimitNOFILE=4096)
 if [[ $mode == prepare && $# == 2 ]]; then
   [[ $root == /home/"$SUDO_USER"/* && ! -e $dest && ! -L $dest ]] || fail "Use a clean reviewed archive on the Ubuntu filesystem (not /mnt); destination must be new."
   [[ -d $root/node_modules && -f $root/pnpm-lock.yaml ]] || fail "Install reviewed dependencies as your normal user first."
@@ -60,11 +65,14 @@ if [[ $mode == prepare && $# == 2 ]]; then
   chmod 0440 "$dest/.dell-release-sha"
   export QA_RUNTIME=$(mktemp -d /run/safebus-dell-build.XXXXXXXX)
   c=("${docker[@]}" compose --env-file /dev/null -p "$project" -f "$config/compose.yaml")
+  probe_writer="safebus-qa-writer-check-$$"
+  probe_gateway="safebus-qa-gateway-check-$$"
   prepare_cleanup(){
     status=$?
     trap - EXIT
+    systemctl stop "$probe_writer.service" "$probe_gateway.service" 2>/dev/null || true
     if "${c[@]}" down; then
-      rm -rf -- "$QA_RUNTIME" /run/safebus-pipeline /run/safebus-ingress
+      rm -rf -- "$QA_RUNTIME" /run/safebus-pipeline /run/safebus-ingress /run/safebus-tracking-8092
     else status=1; fi
     exit "$status"
   }
@@ -72,6 +80,75 @@ if [[ $mode == prepare && $# == 2 ]]; then
   python3 "$config/configure.py" "$QA_RUNTIME"
   install -d -m 2750 -o 10001 -g "$brokergrp" /run/safebus-pipeline
   install -d -m 0750 -o "$writer" -g "$ingressgrp" /run/safebus-ingress
+  # Reproduce systemd's actual per-unit credential mount and ACL before any
+  # cloud activation. The fixture below is synthetic; IP networking is denied.
+  install -d -m 0750 -o "$gateway" -g "$linkgroup" /run/safebus-tracking-8092
+  /usr/local/bin/node --input-type=module -e '
+    import {randomUUID} from "node:crypto";
+    console.log(JSON.stringify({
+      runId:randomUUID(),tenantId:randomUUID(),driverId:randomUUID(),
+      guardianIds:[randomUUID()],topic:"safebus:bus:"+"a".repeat(64),
+      trackingTokenSha256:"b".repeat(64),deviceCredentialSha256:"c".repeat(64),
+      expiresAt:Math.floor(Date.now()/1000)+600
+    }));
+  ' > "$QA_RUNTIME/dummy-scope"
+  chmod 0400 "$QA_RUNTIME/dummy-scope"
+  scope_credential="LoadCredential=production-integration-scope.json:$QA_RUNTIME/dummy-scope"
+  systemd-run "${common[@]}" --unit="$probe_gateway" \
+    --uid="$gateway" --gid="$linkgroup" -p "SupplementaryGroups=$codegroup $brokergrp" \
+    -p SocketBindDeny=any -p "$scope_credential" -p ReadWritePaths=/run/safebus-tracking-8092 \
+    /usr/local/bin/node --input-type=module -e '
+      const {loadIntegrationScope}=await import(process.argv[1]+"/services/tracking-integration/scope.mjs");
+      const {privatePath}=await import(process.argv[1]+"/apps/tracking-fanout/private-link.mjs");
+      await loadIntegrationScope(process.env.CREDENTIALS_DIRECTORY);
+      await privatePath(8092,process.getuid());
+      const {writeFile}=await import("node:fs/promises");
+      await writeFile("/run/safebus-tracking-8092/probe-ready","ready",{flag:"wx",mode:0o600});
+      setInterval(()=>{},1000);
+    ' "$dest"
+  gateway_ready=0
+  for i in {1..20}; do
+    systemctl is-active --quiet "$probe_gateway.service" || fail "Dummy gateway credential check failed; inspect its journal"
+    if [[ -f /run/safebus-tracking-8092/probe-ready ]]; then gateway_ready=1; break; fi
+    sleep 1
+  done
+  [[ $gateway_ready == 1 ]] || fail "Dummy gateway credential check did not finish"
+  for other in "$writer" "$relay"; do
+    if runuser -u "$other" -- test -r "/run/credentials/$probe_gateway.service/production-integration-scope.json"; then
+      fail "Another QA identity can read gateway credential"
+    fi
+  done
+  systemctl stop "$probe_gateway.service"
+  rm -- /run/safebus-tracking-8092/probe-ready
+  echo "Private gateway credential and socket directory: PASS"
+  # Start the actual scoped writer with a dummy key and credential under the
+  # same account and sandbox, with no permitted IP addresses or Docker peers.
+  systemd-run "${common[@]}" --unit="$probe_writer" --uid="$writer" --gid="$ingressgrp" \
+    -p "SupplementaryGroups=$codegroup" -p SocketBindDeny=any -p "$scope_credential" \
+    -p ReadWritePaths=/run/safebus-ingress \
+    --setenv=SAFEBUS_RECEIVER_TARGET=production --setenv=SAFEBUS_RECEIVER_API_INTEGRATION=1 \
+    --setenv=SAFEBUS_RECEIVER_SUPABASE_URL=https://ckrkfylsyihwouvesypm.supabase.co \
+    --setenv=SAFEBUS_RECEIVER_PUBLISHABLE_KEY=sb_publishable_dummy_no_cloud \
+    /usr/local/bin/node "$dest/apps/tracking-receiver/production-integration.mjs"
+  writer_ready=0
+  for i in {1..20}; do
+    systemctl is-active --quiet "$probe_writer.service" || fail "Dummy writer startup failed; inspect its journal"
+    if [[ -S /run/safebus-ingress/writer.sock ]]; then writer_ready=1; break; fi
+    sleep 1
+  done
+  [[ $writer_ready == 1 ]] || fail "Dummy writer socket unavailable"
+  # The credential may have an ACL mask with group-read bits. Verify actual
+  # access is denied to the other QA identities, not just a chmod assumption.
+  # The mount may be private
+  # to the unit; an absent path outside its namespace is also inaccessible.
+  for other in "$gateway" "$relay"; do
+    if runuser -u "$other" -- test -r "/run/credentials/$probe_writer.service/production-integration-scope.json"; then
+      fail "Another QA identity can read writer credential"
+    fi
+  done
+  systemctl stop "$probe_writer.service"
+  [[ ! -e /run/safebus-ingress/writer.sock ]] || fail "Dummy writer socket did not close"
+  echo "Scoped GPS writer credential and startup: PASS (cloud network denied)"
   "${c[@]}" run --rm --no-deps centrifugo checkconfig --strict -c /qa/centrifugo.json
   "${c[@]}" build snapshot-pilot gps-ingress-pilot
   "${c[@]}" up -d --no-build
@@ -92,7 +169,7 @@ if [[ $mode == prepare && $# == 2 ]]; then
   "${c[@]}" down
   printf '%s\n' "$sha" > "$dest/.dell-ready"
   chmod 0440 "$dest/.dell-ready"
-  echo "Dell host prepared. No production credentials loaded; no production services started."
+  echo "Dell host prepared. Dummy credential and writer startup checks passed; no production credentials loaded or cloud traffic sent."
   exit 0
 fi
 [[ $mode == run && $# == 3 && $root == "$dest" && -f $dest/.dell-release-sha && $(cat "$dest/.dell-release-sha") == "$sha" && -f $dest/.dell-ready && $(cat "$dest/.dell-ready") == "$sha" ]] || fail "Use the root-owned prepared release."
@@ -148,11 +225,7 @@ install -d -m 0750 -o "$gateway" -g "$linkgroup" /run/safebus-tracking-8092
 install -d -m 2750 -o 10001 -g "$brokergrp" /run/safebus-pipeline
 install -d -m 0750 -o "$writer" -g "$ingressgrp" /run/safebus-ingress
 "${c[@]}" up -d --no-build
-common=(--quiet --collect -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes
-  -p PrivateTmp=yes -p ProtectProc=invisible -p ProtectKernelTunables=yes -p ProtectKernelModules=yes
-  -p ProtectControlGroups=yes -p 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6'
-  -p IPAddressDeny=any -p RuntimeMaxSec=1200 -p TimeoutStopSec=10 -p UMask=0077
-  -p MemoryMax=512M -p TasksMax=128 -p LimitNOFILE=4096)
+
 fenv=(--setenv=SAFEBUS_FANOUT_TARGET=production --setenv=SAFEBUS_FANOUT_CENTRIFUGO_PILOT=production-integration
   "--setenv=SAFEBUS_FANOUT_SUPABASE_URL=$url" --setenv=SAFEBUS_FANOUT_PORT=8092
   --setenv=SAFEBUS_FANOUT_MAX_CONNECTIONS=50)
@@ -177,6 +250,19 @@ systemd-run "${common[@]}" --unit="$relay" --uid="$relay" --gid="$linkgroup" \
   -p "SupplementaryGroups=$codegroup" -p IPAddressAllow=127.0.0.1 -p SocketBindDeny=any -p SocketBindAllow=ipv4:tcp:8092 \
   "${fenv[@]}" "--setenv=SAFEBUS_FANOUT_GATEWAY_UID=$(id -u "$gateway")" \
   /usr/local/bin/node "$dest/apps/tracking-fanout/relay.mjs"
+# Do not sign in any QA account if service launch has failed. Journals report
+# fixed startup stages only, never the underlying provider/credential values.
+services_ready=0
+for i in {1..20}; do
+  for unit in "$writer" "$gateway" "$relay"; do
+    systemctl is-active --quiet "$unit.service" || fail "Startup failed: $unit (inspect its journal)"
+  done
+  if [[ -S /run/safebus-ingress/writer.sock && -S /run/safebus-tracking-8092/gateway.sock ]]; then
+    services_ready=1; break
+  fi
+  sleep 1
+done
+[[ $services_ready == 1 ]] || fail "Private services did not become ready"
 # Only the normal account gets the fixture; not Docker or any service user.
 ip(){
   local id

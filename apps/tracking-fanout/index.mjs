@@ -11,6 +11,7 @@ import { createCentrifugoSessions, pilotEnabled, productionIntegrationEnabled } 
 import { loadIntegrationScope } from '../../services/tracking-integration/scope.mjs';
 import { createCentrifugoPublisher } from './centrifugo-publisher.mjs';
 
+let startupStage = 'credentials';
 async function start() {
   // Mount only in the gateway unit. Keep the DSN out of both environments
   // and argv, and never forward it through the private protocol.
@@ -18,18 +19,24 @@ async function start() {
   if (!directory?.startsWith('/') || process.env.SAFEBUS_FANOUT_DATABASE_URL)
     throw Error('Private service credential required');
   const dsn = (await readFile(directory + '/tracking-dsn', 'utf8')).trim();
+  startupStage = 'configuration';
   const config = fanoutConfig({ ...process.env, SAFEBUS_FANOUT_DATABASE_URL: dsn });
   const pilot = createSnapshotPilot(process.env);
   const sessionOnly = productionIntegrationEnabled(process.env);
+  startupStage = 'scope';
   const integrationScope = sessionOnly ? await loadIntegrationScope(directory) : undefined;
   const centEnabled = pilotEnabled(process.env);
+  startupStage = 'signing-key';
   const signingKey = centEnabled ? (await readFile(directory+'/centrifugo-signing-key','utf8')).trim() : null;
+  startupStage = 'socket-directory';
   const path = await privatePath(config.port, process.getuid?.());
+  startupStage = 'database-ca';
   const caPath = process.env.SAFEBUS_FANOUT_DATABASE_CA;
   if (!caPath) throw new Error('Tracking database CA required');
   const ca = await readFile(caPath, 'utf8');
   if (!ca.includes('-----BEGIN CERTIFICATE-----')) throw new Error('Invalid tracking CA');
   const ssl = { ca, rejectUnauthorized: true };
+  startupStage = 'database-client';
   const pool = new pg.Pool({
     options: '-c default_transaction_read_only=on -c search_path=pg_catalog',
     async onConnect(client) {
@@ -62,10 +69,12 @@ async function start() {
   let db;
   let sessions;
   try {
+    startupStage = 'database-role';
     if (!(await gatewayDatabaseRoleAllowed(pool))) {
       console.error('Fan-out database role failed the startup privilege check');
       throw new Error('Unexpected database role');
     }
+    startupStage = 'gateway-configuration';
     const verify = createSupabaseClaimsVerifier({
       auth,
       issuer: `${config.url}/auth/v1`,
@@ -97,6 +106,7 @@ async function start() {
     });
     // New grants, a changed provider baseline or a disabled login must stop
     // existing sessions too. Do not wait for all pool sockets to be recycled.
+    startupStage = 'socket-listen';
     await gateway.listen(path);
     let checking = false;
     const audit = setInterval(async () => {
@@ -112,6 +122,7 @@ async function start() {
       }
     }, 60000);
     audit.unref();
+    startupStage = 'database-listener';
     db.start();
     const expiry = integrationScope ? setTimeout(() => void stop(),Math.max(0,integrationScope.expiresAt*1000-Date.now())) : undefined;
     expiry?.unref();
@@ -138,7 +149,7 @@ async function start() {
   }
 }
 start().catch(() => {
-  console.error('Private tracking gateway startup failed');
+  console.error('Private tracking gateway startup failed at '+startupStage);
   process.exitCode = 1;
 });
 

@@ -62,7 +62,7 @@ test('private writer configuration is blocked for production and unknown targets
 });
 
 import { createProductionApiWriter } from '../../apps/tracking-receiver/production-api-writer.mjs';
-import { parseIntegrationScope, sha256, productionUrl } from '../../services/tracking-integration/scope.mjs';
+import { loadIntegrationScope, safeScopeCredential, parseIntegrationScope, sha256, productionUrl } from '../../services/tracking-integration/scope.mjs';
 
 const id = n => 'ab000000-0000-0000-0000-'+String(n).padStart(12,'0');
 const apiFixture = () => {
@@ -186,3 +186,37 @@ test('Dell key reader opens one private regular file and rejects symlinks and sh
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+test('root-owned systemd 0440 credential is accepted only inside a protected system service directory',()=>{
+  const dir='/run/credentials/safebus-qa-writer.service', uid=995;
+  const file={isFile:()=>true,size:1024,uid:0,mode:0o100440};
+  const directory={isDirectory:()=>true,uid:0,mode:0o40550};
+  assert.equal(safeScopeCredential(file,dir,directory,uid),true);
+  for(const mode of [0o600,0o640,0o444,0o460,0o470,0o4400,0o440|0o2000])
+    assert.equal(safeScopeCredential({...file,mode},dir,directory,uid),false);
+  for(const mode of [0o577,0o570,0o551,0o777])
+    assert.equal(safeScopeCredential(file,dir,{...directory,mode},uid),false);
+  assert.equal(safeScopeCredential({...file,uid},dir,directory,uid),false);
+  assert.equal(safeScopeCredential(file,dir,{...directory,uid:1234},uid),false);
+  assert.equal(safeScopeCredential(file,dir,{...directory,isDirectory:()=>false},uid),false);
+  assert.equal(safeScopeCredential(file,'/tmp/shared.service',directory,uid),false);
+  assert.equal(safeScopeCredential(file,'/run/credentials/../shared.service',directory,uid),false);
+  assert.equal(safeScopeCredential({...file,mode:0o400,uid},'/tmp/private',directory,uid),true);
+  assert.equal(safeScopeCredential({...file,size:8193},dir,directory,uid),false);
+});
+test('scope loader reads an owner-only 0400 manifest and rejects shared, writable or linked file', {skip:process.platform!=='linux'},async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'dell-scope-'));
+  const file=join(directory,'production-integration-scope.json');
+  try {
+    const {scope}=apiFixture();
+    await writeFile(file,JSON.stringify(scope),{mode:0o400,flag:'wx'});
+    assert.deepEqual(await loadIntegrationScope(directory),scope);
+    for (const mode of [0o440,0o600,0o644]) {
+      await chmod(file,mode);
+      await assert.rejects(loadIntegrationScope(directory),/Unsafe integration scope/);
+    }
+    await rm(file);
+    await symlink('/dev/null',file);
+    await assert.rejects(loadIntegrationScope(directory));
+  } finally {await rm(directory,{recursive:true,force:true});}
+});
