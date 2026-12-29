@@ -91,7 +91,13 @@ Consult official technical documentation when needed.
 - Prepare, rehearse, apply and verify required Supabase migrations and configuration
   through [protected database procedures](docs/qa/existing-project-security-rehearsal.md#standing-database-controls-and-limited-approvals).
   Preserve production data. No resets, migration replay, environment spoofing,
-  Docker commands or local Supabase startup. Pending SQL does not prove deployment.
+  local Supabase startup. Pending SQL does not prove deployment.
+- Owner-approved Dell WSL2 tracking infrastructure may use Docker solely for
+  the isolated Go, Valkey and Centrifugo services. No production credentials,
+  real data, public listener or fleet traffic may be introduced through that
+  exception before protected activation and security verification. Do not
+  delete existing containers, volumes or unrelated services. Existing cloud
+  Supabase remains the production database and authentication provider.
 - Complete applicable protected deployments with recovery evidence and rollback
   plans. Verify the deployed artifact and affected workflows. Distinguish merge,
   release, deployment, live verification and commercial launch. Never claim
@@ -100,3 +106,4 @@ Consult official technical documentation when needed.
   human approvals or irreversible high-risk actions. Do not enable paid services,
   upgrades or overages without approval. Report verified results, limitations
   and specific blockers. Resume independently when required approvals are recorded.
+
