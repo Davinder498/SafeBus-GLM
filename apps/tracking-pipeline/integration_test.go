@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"github.com/redis/go-redis/v9"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -53,5 +57,48 @@ func TestLocalPipeline(t *testing.T) {
 	}
 	if expiry := client.TTL(ctx, cacheKey(old)).Val(); expiry <= 0 || expiry > ttl {
 		t.Fatalf("unexpected TTL: %s", expiry)
+	}
+}
+
+func TestGuardianTransportIntegration(t *testing.T) {
+	addr := os.Getenv("SAFEBUS_TEST_VALKEY")
+	cent := os.Getenv("SAFEBUS_TEST_CENTRIFUGO")
+	signing := os.Getenv("SAFEBUS_TEST_CENTRIFUGO_SIGNING_KEY")
+	if addr == "" || cent == "" || signing == "" {
+		t.Skip("disposable loopback services not configured")
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host != "127.0.0.1" || !strings.HasPrefix(cent, "http://127.0.0.1:") {
+		t.Fatal("loopback only")
+	}
+	client := redis.NewClient(&redis.Options{Addr: addr, Password: os.Getenv("SAFEBUS_TEST_VALKEY_PASSWORD")})
+	defer client.Close()
+	b := &broker{state: valkeyState{client}, out: centrifugo{cent + "/api/publish", os.Getenv("SAFEBUS_TEST_CENTRIFUGO_KEY"), &http.Client{Timeout: time.Second}}, slots: make(chan struct{}, 64), now: time.Now}
+	srv := httptest.NewServer(b)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "rehearsal/run.mjs")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SAFEBUS_REHEARSAL_MODE=loopback",
+		"SAFEBUS_REHEARSAL_CENTRIFUGO_URL=" + cent, "SAFEBUS_REHEARSAL_BROKER_URL=" + srv.URL,
+		"SAFEBUS_REHEARSAL_SIGNING_KEY=" + signing}
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("transport integration failed: %v\n%s", err, output)
+	}
+	t.Log(string(output))
+	var result struct {
+		Result          string `json:"result"`
+		OriginalChannel string `json:"originalChannel"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(output), &result); err != nil || result.Result != "PASS" || !channelPattern.MatchString(result.OriginalChannel) {
+		t.Fatal("invalid integration result")
+	}
+	key := "safebus:pipeline:pilot:" + result.OriginalChannel
+	if client.HGet(ctx, key, "pending").Val() != "0" || client.HGet(ctx, key, "version").Val() != "4" {
+		t.Fatal("incorrect latest cache record")
+	}
+	if expiry := client.TTL(ctx, key).Val(); expiry <= 0 || expiry > ttl {
+		t.Fatal("incorrect cache expiry")
 	}
 }
