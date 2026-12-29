@@ -664,3 +664,40 @@ test('change committed during an earlier snapshot drains without a second GPS cl
  assert.deepEqual(fixes,[1,2,3]);
  core.close();
 });
+
+test('combined read binds each decision to its original viewer during churn', async () => {
+ const clock=manualClock();
+ const sent=[];
+ let release;
+ const firstRead=new Promise(resolve=>{release=resolve;});
+ let reads=0;
+ const core=createFanoutCore({
+   coalesceMs:0,now:clock.now,timers:clock.timers,
+   authorize:async()=>({busNumber:'42'}),
+   load:async()=>({topic:TOPIC,version:1}),
+   authorizedViewers:async()=>assert.fail('unexpected second read'),
+   readAudience:async(_,people)=>{
+     reads++;
+     if(reads===1) await firstRead;
+     return {snapshot:{topic:TOPIC,version:reads+1},allowed:people.map(person=>person.sub!=='blocked')};
+   },
+   onDeliver:()=>true,
+ });
+ const join=sub=>core.addSubscriber({topic:TOPIC,claims:{...claims,sub},send:(_,fix,kind)=>{if(kind==='update')sent.push([sub,fix.version]);return true}});
+ const early=await join('early');
+ await join('blocked');
+ await join('staying');
+ core.markDirty(TOPIC);
+ await clock.advance(0);
+ core.removeSubscriber(early.id);
+ await join('late');
+ release();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(sent,[['staying',2]]);
+ assert.equal(core.stats().subscribers,2);
+ core.markDirty(TOPIC);
+ await clock.advance(0);
+ assert.deepEqual(sent,[['staying',2],['staying',3],['late',3]]);
+ assert.equal(reads,2);
+ core.close();
+});

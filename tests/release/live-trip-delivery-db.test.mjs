@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import test from 'node:test';
+import { createFanoutDb } from '../../apps/tracking-fanout/db.mjs';
 import { createHash } from 'node:crypto';
 import { liveProgressFixture, migrationPath, id } from './fixtures/shared-live-progress-db.mjs';
 
@@ -123,6 +124,18 @@ test('actual forward migration installs after the shared progress and fanout pre
       ('${id(230)}','${id(1)}','transportation_admin');
   `);
 
+  const indexSql = await fs.readFile('supabase/migrations/pending/20261229090000_open_tracking_topic.sql','utf8');
+  await db.exec(indexSql);
+  // Tiny fixtures favour a sequential scan. Require an actual equality index
+  // condition, not just an index scan that filters every active trip.
+  await db.exec('set enable_seqscan=off');
+  const plan = await db.query(`explain (costs off)
+    select dt.id from public.driver_trips dt where dt.status in ('active','paused')
+    and $1='safebus:bus:'||safebus_private.live_trip_key(dt.id) limit 1`, [topic()]);
+  await db.exec('reset enable_seqscan');
+  const steps = plan.rows.map(row=>row['QUERY PLAN']).join('\n');
+  assert.match(steps, /live_open_tracking_topic/);
+  assert.match(steps, /Index Cond: .*live_trip_key/);
   const result = await snapshot(db);
   assert.equal(result.busNumber, 'TEST-1');
   assert.equal(result.locationState, 'fresh');
@@ -187,6 +200,14 @@ test('actual forward migration installs after the shared progress and fanout pre
         JSON.stringify(claim),
       ])
     ).rows[0].value;
+  const relay = createFanoutDb({pool: db, connectionString:'fixture'});
+  const family = token();
+  const combined = await relay.readAudience(topic(), [family,token(id(210)),family,token(id(110))],family);
+  assert.deepEqual(combined.allowed,[true,false,true,true]);
+  assert.equal(combined.snapshot.topic,topic());
+  assert.deepEqual(await relay.readAudience(topic(),[family],token(id(210))),{snapshot:null,allowed:null});
+  await db.exec('drop index public.live_open_tracking_topic');
+  assert.deepEqual(await snapshot(db),combined.snapshot);
   const invalidations=[];
   await db.listen('safebus_tracking_acl',message=>invalidations.push(message));
   const viewerKey=createHash('sha256').update('profile:'+id(100)).digest('hex');

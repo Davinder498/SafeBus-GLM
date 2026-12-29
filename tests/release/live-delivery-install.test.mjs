@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import test from 'node:test';
+import { changeTopicIndex, checkTopicIndex } from '../../scripts/lib/tracking-topic-index.mjs';
 import { spawnSync } from 'node:child_process';
 import { liveProgressFixture, migrationPath, id } from './fixtures/shared-live-progress-db.mjs';
 import {
@@ -81,6 +82,17 @@ test('full install and reverse execute in PostgreSQL fixture', async (t) => {
   await assert.rejects(installLiveDelivery(client, '0'.repeat(64)), /LIVE_INSTALL_DRIFT/);
   await installLiveDelivery(client, fingerprint);
   await assert.rejects(restoreLiveDelivery(client, '0'.repeat(64)), /LIVE_RESTORE_DRIFT/);
+  await db.exec("update public.driver_trips set status='paused'");
+  await assert.rejects(changeTopicIndex(client,'install'),/TOPIC_INDEX_ACTIVE_TRIPS/);
+  await db.exec("update public.driver_trips set status='completed'");
+  await changeTopicIndex(client,'install');
+  await checkTopicIndex(client,true);
+  await assert.rejects(changeTopicIndex(client,'install'),/TOPIC_INDEX_DRIFT/);
+  await changeTopicIndex(client,'restore');
+  await checkTopicIndex(client,false);
+  await db.exec('create index live_open_tracking_topic on public.driver_trips(id)');
+  await assert.rejects(changeTopicIndex(client,'restore'),/TOPIC_INDEX_DRIFT/);
+  await db.exec('drop index public.live_open_tracking_topic');
   const original = await db.query(
     "select pg_get_functiondef('safebus_private.live_line_revision(public.driver_trips)'::regprocedure) as definition",
   );

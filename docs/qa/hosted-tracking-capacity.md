@@ -155,6 +155,50 @@ grant RPC, and address the connection budget before opening a stage. Measure
 bytes per progress frame and independent Android render times. A local relay
 test, passing SQL fixtures or a plan JSON is not fleet evidence.
 
+### 10,000-bus routing and connection envelope (prepared, not deployed)
+
+For 500,000 simultaneous guardian screens, use the reviewed TLS edge with
+[the upstream ring](../../apps/tracking-fanout/affinity.conf) at HTTP scope and
+[the exact live location](../../apps/tracking-fanout/live-location.conf) in the
+public TLS server, ahead of the web origin. Keep the same upstream identities
+on every edge. Each loopback port must terminate at the corresponding private
+relay through a verified, encrypted tunnel or a local process. Keep listeners
+loopback-only. Disable URL logging and response buffering at every hop. Do not
+route to an empty ring, publish a health route or point the SPA at itself.
+
+Use twelve processes, ports 8081 through 8092, each with
+`SAFEBUS_FANOUT_MAX_CONNECTIONS=50000` and `SAFEBUS_FANOUT_POOL_SIZE=2`.
+This is an explicit deployment profile, not a change to the default admission
+limit. Allow at most 36 database connections (12 listeners + 24 reads), including
+during replacement: drain before replacing, no overlapping full deployments.
+The last read-only sample had 14 clients against 60, leaving only 10 slots
+after this reservation at that instant. Recheck other service peaks, provider
+reserves, client file descriptors and network capacity before activation.
+Eleven remaining relays have 550,000 nominal socket slots. Uneven topic
+distribution, multi-bus subscriptions, reconnect overlap and slow readers can
+still exhaust individual relays. Hash the topics value, not the cursor or viewer;
+a multi-bus list shares work with that list, not necessarily each single-bus key.
+
+At one fix per three seconds, 10,000 watched buses require about 3,333 combined
+reads/s under ideal affinity, **not** 3,333 permission decisions/s. At 50 distinct
+sessions per bus, SQL still performs about 166,667 individual viewer checks/s,
+plus representative authorization and other workloads. With 24 query slots the
+mean combined read would have to be below 7.2 ms even without competing work.
+Do not treat this ceiling as measured performance. Reject a rollout if queue
+refusals, latency, reconnect behaviour, access cuts or resource headroom fail.
+
+The new partial index is independent of the installed pair. Use **Install or
+remove open trip lookup index** on the exact reviewed main after maintenance
+and recovery review, mode install and confirmation INSTALL_OPEN_TOPIC_INDEX.
+The runner refuses open trips, drift and blocking locks, rehearses the inverse
+and verifies on a fresh connection. Restore with RESTORE_OPEN_TOPIC_INDEX in
+restore mode before reversing the underlying live delivery migration. The
+inverse drops only the exact new index; no row data, grants or login changes.
+Keep clients on the previous secured path until provider remediation, restricted
+login, reviewed private hosting, TLS, real device and authorization checks pass.
+Roll back client opt-in first, drain live connections and remove the route
+before stopping processes. Never use the old installer to add this index.
+
 ## Historical isolated-hosted preparation
 
 ## Scope

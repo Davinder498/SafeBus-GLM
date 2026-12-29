@@ -67,7 +67,8 @@ async function start() {
       spreadRenewals: config.spreadRenewals,
       authorize: db.authorize,
       load: db.load,
-      authorizedViewers: db.authorizedViewers ?? null,
+      authorizedViewers: db.authorizedViewers,
+      readAudience: db.readAudience,
       onDeliver: () => true,
     });
     const fanout = createFanoutServer({

@@ -63,6 +63,7 @@ export function createFanoutCore({
   load,
   authorize,
   authorizedViewers,
+  readAudience,
   onDeliver,
   onRevoke = () => {},
   onFallback = () => {},
@@ -76,6 +77,8 @@ export function createFanoutCore({
   integer(reauthorizationConcurrency, 'reauthorizationConcurrency', 1, 64);
   integer(reauthorizationTimeoutMs, 'reauthorizationTimeoutMs', 1, 60000);
   if (
+    (readAudience != null &&
+      (typeof readAudience !== 'function' || typeof authorizedViewers !== 'function')) ||
     (coalesceMs === 0 && typeof authorizedViewers !== 'function') ||
     typeof load !== 'function' ||
     typeof authorize !== 'function' ||
@@ -273,7 +276,19 @@ export function createFanoutCore({
         const first = bus.subscribers.values().next().value;
         claims = first?.claims ?? null;
       }
-      let snapshot = claims ? await load(topic, claims) : null;
+      // Freeze the identity/order before the first await. A late joiner is
+      // authorized by its own setup and cannot inherit an in-flight result.
+      const readEpoch = accessEpoch;
+      let viewers = [...bus.subscribers];
+      let checkedAt = now();
+      const read = async (representative) => {
+        if (!representative) return {};
+        if (!readAudience) return { snapshot: await load(topic, representative) };
+        const first = viewers.slice(0, 512).map((viewer) => viewer.claims);
+        return readAudience(topic, first, representative);
+      };
+      let result = await read(claims);
+      let snapshot = result.snapshot;
       if (!snapshot) {
         const stillAuthorized = await revalidate(bus);
         if (!stillAuthorized) {
@@ -285,7 +300,10 @@ export function createFanoutCore({
           }
           return;
         }
-        snapshot = bus.claims ? await load(topic, bus.claims) : null;
+        viewers = [...bus.subscribers];
+        checkedAt = now();
+        result = await read(bus.claims);
+        snapshot = result.snapshot;
       }
       if (!snapshot) {
         // An authorized viewer with no readable state cannot remain silently
@@ -297,15 +315,17 @@ export function createFanoutCore({
       if (bus.lastSnapshot && snapshot.version < bus.lastVersion) return;
       // Shared reads must not use one household's grant for a different
       // household. Recheck the whole viewer set in one server-only read.
-      const viewers = [...bus.subscribers];
       if (authorizedViewers) {
         const allowed = [];
         for (let start = 0; start < viewers.length; start += 512) {
           const group = viewers.slice(start, start + 512);
-          const rows = await authorizedViewers(
-            topic,
-            group.map((viewer) => viewer.claims),
-          );
+          const rows =
+            start === 0 && readAudience
+              ? result.allowed
+              : await authorizedViewers(
+                  topic,
+                  group.map((viewer) => viewer.claims),
+                );
           if (
             !Array.isArray(rows) ||
             rows.length !== group.length ||
@@ -320,10 +340,24 @@ export function createFanoutCore({
 
         for (const [index, viewer] of viewers.entries()) {
           if (allowed[index] !== true) revoke(viewer, 'unauthorized');
+          // A successful per-fix authorization is already a full session and
+          // assignment check. Idle streams still use the renewal sweep.
+          else if (
+            readAudience &&
+            accessEpoch === readEpoch &&
+            now() - viewer.authorizedAt < revalidateMs
+          ) {
+            viewer.authorizedAt = Math.max(viewer.authorizedAt, checkedAt);
+          }
         }
         if (buses.get(topic) !== bus) return;
       }
 
+      if (accessEpoch !== readEpoch) {
+        // Never repopulate a cache invalidated while the database was reading.
+        bus.dirty = true;
+        return;
+      }
       bus.lastVersion = snapshot.version;
       bus.lastSnapshot = snapshot;
       bus.cachedSnapshot = bus.dirty ? null : snapshot;

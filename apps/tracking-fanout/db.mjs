@@ -6,6 +6,7 @@ export function createFanoutDb({
   connectionString,
   ssl = undefined,
   Client = pg.Client,
+  maxPendingReads = 2048,
   onTopic,
   onAdmin,
   onAccessChanged,
@@ -17,6 +18,24 @@ export function createFanoutDb({
   if (typeof pool?.query !== 'function' || typeof connectionString !== 'string')
     throw new Error('Invalid fan-out database configuration.');
   const queryCounts = { authorizationReads: 0, snapshotReads: 0 };
+  if (!Number.isSafeInteger(maxPendingReads) || maxPendingReads < 1)
+    throw new Error('Invalid fan-out read bound.');
+  // pg.Pool limits sockets, not the number of promises waiting for a slot.
+  // Hold admission until settlement, even if a subscription is abandoned.
+  let pendingReads = 0;
+  let rejectedReads = 0;
+  const query = async (sql, params) => {
+    if (pendingReads >= maxPendingReads) {
+      rejectedReads++;
+      throw new Error('Fan-out read limit reached.');
+    }
+    pendingReads++;
+    try {
+      return await pool.query(sql, params);
+    } finally {
+      pendingReads--;
+    }
+  };
   let listener = null;
   let listening = false;
   let attempts = 0;
@@ -28,14 +47,16 @@ export function createFanoutDb({
 
   const authorize = async (topic, claims) => {
     queryCounts.authorizationReads += 1;
-    const { rows } = await pool.query(
+    const { rows } = await query(
       'select safebus_private.tracking_fanout_authorize($1, $2::jsonb) as grant',
       [topic, JSON.stringify(claims)],
     );
     return rows[0]?.grant ?? null;
   };
 
-  const authorizedViewers = async (topic, claims) => {
+  // The dependency on fix.state forces the permission check to follow the
+  // shared snapshot. Never reuse the representative's grant for the audience.
+  const readAudience = async (topic, claims, representative) => {
     queryCounts.authorizationReads += 1;
 
     const sessions = new Map();
@@ -44,17 +65,35 @@ export function createFanoutDb({
       if (!sessions.has(key)) sessions.set(key, { index: sessions.size, verified });
       return sessions.get(key).index;
     });
-    const { rows } = await pool.query(
-      "select safebus_private.tracking_fanout_authorize($1, jsonb_build_object('viewers', $2::jsonb)) as access",
-      [topic, JSON.stringify([...sessions.values()].map((entry) => entry.verified))],
-    );
+    const params = [topic, JSON.stringify([...sessions.values()].map((entry) => entry.verified))];
+    const check =
+      "safebus_private.tracking_fanout_authorize($1, jsonb_build_object('viewers', $2::jsonb))";
+    let sql = 'select ' + check + ' as access';
+    if (representative) {
+      queryCounts.snapshotReads++;
+      params.push(JSON.stringify(representative));
+      sql = `with fix as materialized (
+        select safebus_private.tracking_fanout_snapshot($1, $3::jsonb) as state
+      )
+      select state, case when state is not null then ${check} end as access from fix`;
+    }
+    const { rows } = await query(sql, params);
     const grants = rows[0]?.access?.allowed;
-    if (!Array.isArray(grants) || grants.length !== sessions.size) return null;
-    return indices.map((index) => grants[index] === true);
+    const valid =
+      Array.isArray(grants) &&
+      grants.length === sessions.size &&
+      grants.every((value) => typeof value === 'boolean');
+    return {
+      snapshot: rows[0]?.state ?? null,
+      allowed: valid ? indices.map((index) => grants[index]) : null,
+    };
   };
+
+  const authorizedViewers = async (topic, claims) => (await readAudience(topic, claims)).allowed;
+
   const load = async (topic, claims) => {
     queryCounts.snapshotReads += 1;
-    const { rows } = await pool.query(
+    const { rows } = await query(
       'select safebus_private.tracking_fanout_snapshot($1, $2::jsonb) as state',
       [topic, JSON.stringify(claims)],
     );
@@ -163,6 +202,7 @@ export function createFanoutDb({
   };
 
   return {
+    readAudience,
     authorizedViewers,
     authorize,
     load,
@@ -171,6 +211,8 @@ export function createFanoutDb({
     health: () => ({
       listening,
       ...queryCounts,
+      pendingReads,
+      rejectedReads,
       listenerEpoch,
       lastNotifyAt: lastNotifyAt === 0 ? null : new Date(lastNotifyAt).toISOString(),
       listenerAttempts: attempts,
