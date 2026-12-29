@@ -1,0 +1,39 @@
+[Unit]
+Description=SafeBus loopback tracking streams %i
+Wants=safebus-gateway@%i.service
+After=safebus-gateway@%i.service
+
+[Service]
+User=safebus-relay-%i
+EnvironmentFile=/etc/safebus/relay-%i.env
+RestrictAddressFamilies=AF_UNIX AF_INET
+SocketBindDeny=any
+SocketBindAllow=ipv4:tcp:8081-8092
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+InaccessiblePaths=-/etc/safebus -/run/credentials -/run/postgresql -/var/run/postgresql
+ExecStart=/usr/bin/node relay.mjs
+Group=safebus-link-%i
+WorkingDirectory=/opt/safebus/apps/tracking-fanout
+EnvironmentFile=/etc/safebus/tracking-%i.env
+Environment=SAFEBUS_FANOUT_PORT=%i
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LimitCORE=0
+LimitNOFILE=131072
+CapabilityBoundingSet=
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

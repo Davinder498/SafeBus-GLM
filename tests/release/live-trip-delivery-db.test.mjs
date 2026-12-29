@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import test from 'node:test';
+import { createTrackingGateway } from '../../apps/tracking-fanout/gateway.mjs';
 import { createFanoutDb } from '../../apps/tracking-fanout/db.mjs';
 import { createHash } from 'node:crypto';
 import { liveProgressFixture, migrationPath, id } from './fixtures/shared-live-progress-db.mjs';
@@ -206,6 +207,28 @@ test('actual forward migration installs after the shared progress and fanout pre
   assert.deepEqual(combined.allowed,[true,false,true,true]);
   assert.equal(combined.snapshot.topic,topic());
   assert.deepEqual(await relay.readAudience(topic(),[family],token(id(210))),{snapshot:null,allowed:null});
+  const gateway = createTrackingGateway({
+    db: { ...relay, health: () => ({ listening: true }) },
+    verify: async (bearer) =>
+      new Map([
+        ['family', family],
+        ['foreign', token(id(210))],
+        ['second', token(id(110))],
+      ]).get(bearer),
+    maxConnections: 3,
+  });
+  const [linked, foreign, second] = await Promise.all(
+    ['family', 'foreign', 'second'].map((key) => gateway.request(['verify', key])),
+  );
+  const audienceRead = [
+    'snapshot',
+    topic(),
+    linked.handle,
+    [linked.handle, foreign.handle, second.handle],
+  ];
+  assert.deepEqual((await gateway.request(audienceRead)).allowed, [true, false, true]);
+  assert.equal(await gateway.request(['snapshot', topic(), foreign.handle]), null);
+  assert.equal(await gateway.request(['authorize', topic(999), linked.handle]), null);
   await db.exec('drop index public.live_open_tracking_topic');
   assert.deepEqual(await snapshot(db),combined.snapshot);
   const invalidations=[];
@@ -312,4 +335,10 @@ test('actual forward migration installs after the shared progress and fanout pre
   await db.exec("select set_config('test.session','inactive',false)");
   assert.equal(await authorize(admin, token(id(200))), null, 'revoked session denied');
   assert.equal(await snapshot(db, topic(), token(id(110))), null, 'guardian session denied');
+  assert.equal(
+    await gateway.request(['authorize', topic(), second.handle]),
+    null,
+    'an issued handle never freezes session access',
+  );
+  gateway.close();
 });

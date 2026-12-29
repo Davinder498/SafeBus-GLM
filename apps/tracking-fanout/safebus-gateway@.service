@@ -1,0 +1,37 @@
+[Unit]
+Description=SafeBus private tracking gateway %i
+After=network-online.target
+
+[Service]
+User=safebus-gateway-%i
+RuntimeDirectory=safebus-tracking-%i
+RuntimeDirectoryMode=0750
+EnvironmentFile=/etc/safebus/gateway-%i.env
+LoadCredential=tracking-dsn:/etc/safebus/credentials/%i/tracking-dsn
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SocketBindDeny=any
+ExecStart=/usr/bin/node index.mjs
+Group=safebus-link-%i
+WorkingDirectory=/opt/safebus/apps/tracking-fanout
+EnvironmentFile=/etc/safebus/tracking-%i.env
+Environment=SAFEBUS_FANOUT_PORT=%i
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LimitCORE=0
+LimitNOFILE=131072
+CapabilityBoundingSet=
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

@@ -11,6 +11,7 @@ export function createFanoutDb({
   onAdmin,
   onAccessChanged,
   onReconnect,
+  checkListener,
   onDisconnect,
   log = () => {},
   timers = { setTimeout, clearTimeout },
@@ -117,10 +118,17 @@ export function createFanoutDb({
     const client = new Client({
       connectionString,
       ssl,
+      options: '-c default_transaction_read_only=on -c search_path=pg_catalog',
+      query_timeout: 3000,
+      statement_timeout: 2200,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 3000,
+      connectionTimeoutMillis: 3000,
       application_name: 'safebus-tracking-fanout',
     });
     listener = client;
     client.on('notification', (message) => {
+      if (listener !== client || !listening) return;
       lastNotifyAt = Date.now();
       if (message.channel === 'safebus_tracking_acl') onAccessChanged?.(message.payload);
       if (message.channel === 'safebus_tracking' && typeof message.payload === 'string')
@@ -152,6 +160,8 @@ export function createFanoutDb({
     });
     try {
       await client.connect();
+      if (checkListener && !(await checkListener(client)))
+        throw Error('Unexpected listener privileges');
       await client.query('listen safebus_tracking');
       if (onAdmin) await client.query('listen safebus_admin_tracking');
       if (onAccessChanged) await client.query('listen safebus_tracking_acl');

@@ -15,6 +15,7 @@ export function createFanoutServer({
   adminFeed,
   authorize,
   verify,
+  releaseSession,
   maxTopics = 10,
   heartbeatMs = 15000,
   maxBufferedBytes = 65536,
@@ -170,16 +171,21 @@ export function createFanoutServer({
       }
     }, setupTimeoutMs);
     if (typeof setupTimer.unref === 'function') setupTimer.unref();
+    let claims;
     response.once('close', () => {
+      if (claims) releaseSession?.(claims);
       admittedConnections--;
       requestClosed = true;
       if (setupTimer !== null) clearTimeout(setupTimer);
       setupTimer = null;
     });
     try {
-      let claims;
       try {
         claims = await verify(bearer);
+        if (requestClosed) {
+          releaseSession?.(claims);
+          return;
+        }
       } catch (error) {
         if (requestClosed) return;
         diagnostics.verificationUnavailable++;

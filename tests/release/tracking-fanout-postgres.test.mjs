@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import test from 'node:test';
+import {
+  gatewayDatabaseRoleAllowed,
+  fanoutDatabaseRoleAllowed,
+} from '../../apps/tracking-fanout/database-role.mjs';
 import { createHash } from 'node:crypto';
 import { sharedFeedFixture, sharedMigration } from './fixtures/shared-bus-feed-db.mjs';
 
@@ -226,3 +230,33 @@ test('the service-supplied JWT claims drive the existing authorization policy', 
   const wrong = await snapshot(db, topic(), { ...jwt, sub: id(200) });
   assert.equal(wrong, null, 'a different subject is not linked to this bus');
 });
+
+for (const unexpected of [false, true]) {
+  test(
+    'tracking database privileges: ' + (unexpected ? 'lookalike net denied' : 'strict access only'),
+    async (t) => {
+      const db = await sharedFeedFixture(t);
+      await install(db);
+      // The small embedded fixture defines test helpers with PUBLIC defaults;
+      // reproduce the reviewed baseline before introducing one unrelated grant.
+      await db.exec(`
+      revoke execute on all functions in schema public,safebus_private from public;
+      create schema if not exists extensions;
+      create schema net;
+      alter role safebus_tracking_fanout login;
+      revoke create on schema public from public;
+      set search_path=pg_catalog;
+    `);
+      if (unexpected)
+        await db.exec(`
+      grant usage on schema net to public;
+      create function net.wake() returns boolean language sql as $$ select true $$;
+    `);
+      await db.exec('set session authorization safebus_tracking_fanout');
+      assert.equal(await gatewayDatabaseRoleAllowed(db), false, 'reject writable sessions');
+      await db.exec('set default_transaction_read_only=on');
+      assert.equal(await fanoutDatabaseRoleAllowed(db), !unexpected);
+      assert.equal(await gatewayDatabaseRoleAllowed(db), !unexpected);
+    },
+  );
+}

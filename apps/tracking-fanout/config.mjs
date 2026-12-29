@@ -11,7 +11,7 @@ export function renewalSweepIntervalMs(coalesceMs, revalidateMs) {
   return Math.min(coalesceMs || 1000, Math.max(1000, Math.floor(revalidateMs / 4)));
 }
 
-export function fanoutConfig(env, reviewed) {
+function settings(env, reviewed) {
   const target = env.SAFEBUS_FANOUT_TARGET ?? 'recovery';
   let project = projects.get(target);
   if (target === 'hosted-capacity') {
@@ -28,11 +28,9 @@ export function fanoutConfig(env, reviewed) {
     )
       project = capacityProject;
   }
+  if (!project) throw Error('Invalid tracking target');
   const url = env.SAFEBUS_FANOUT_SUPABASE_URL;
-  const key = env.SAFEBUS_FANOUT_PUBLISHABLE_KEY;
-  if (!project || url !== `https://${project}.supabase.co` || !key?.startsWith('sb_publishable_')) {
-    throw new Error('Invalid fan-out auth configuration');
-  }
+  if (url !== `https://${project}.supabase.co`) throw Error('Invalid fan-out auth configuration');
   const port = Number(env.SAFEBUS_FANOUT_PORT ?? 8081);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid fan-out port');
   const coalesceMs = Number(
@@ -54,6 +52,35 @@ export function fanoutConfig(env, reviewed) {
   const maxConnections = Number(env.SAFEBUS_FANOUT_MAX_CONNECTIONS ?? 20000);
   if (!Number.isInteger(maxConnections) || maxConnections < 1 || maxConnections > 1000000)
     throw new Error('Invalid fan-out connection limit');
+  return {
+    url,
+    project,
+    port,
+    coalesceMs,
+    revalidateMs,
+    maxConnections,
+    spreadRenewals: target !== 'recovery',
+  };
+}
+
+// Each process gets its own environment from its service manager. Never use
+// a common env file, even when the relay and gateway share a private host.
+export function relayConfig(env, reviewed) {
+  if (
+    Object.keys(env).some((name) =>
+      /DATABASE|^PG|SERVICE_ROLE|SUPABASE_SECRET|^CREDENTIALS_DIRECTORY$|FANOUT_DB_/.test(name),
+    )
+  )
+    throw Error('Database settings forbidden in relay');
+  return settings(env, reviewed);
+}
+
+export function fanoutConfig(env, reviewed) {
+  const config = settings(env, reviewed);
+  const { project } = config;
+  const target = env.SAFEBUS_FANOUT_TARGET;
+  const key = env.SAFEBUS_FANOUT_PUBLISHABLE_KEY;
+  if (!key?.startsWith('sb_publishable_')) throw Error('Invalid fan-out auth configuration');
   const poolSize = Number(env.SAFEBUS_FANOUT_POOL_SIZE ?? (target === 'production' ? 2 : 8));
   if (!Number.isInteger(poolSize) || poolSize < 1 || poolSize > 16)
     throw new Error('Invalid database pool limit');
@@ -65,6 +92,7 @@ export function fanoutConfig(env, reviewed) {
     database.username === `${role}.${project}`;
   if (
     !(direct || pooled) ||
+    (direct && database.port && database.port !== '5432') ||
     (pooled && database.port !== '5432') ||
     !['postgresql:', 'postgres:'].includes(database.protocol) ||
     database.search ||
@@ -75,14 +103,9 @@ export function fanoutConfig(env, reviewed) {
     throw new Error('Invalid fan-out database configuration');
   }
   return {
-    url,
+    ...config,
     key,
-    port,
     connectionString: database.href,
     poolSize,
-    coalesceMs,
-    revalidateMs,
-    maxConnections,
-    spreadRenewals: target !== 'recovery',
   };
 }
