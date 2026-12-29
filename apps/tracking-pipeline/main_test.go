@@ -98,3 +98,21 @@ func TestPublisher(t *testing.T) {
 		h.Close()
 	}
 }
+
+func TestInactiveSnapshotClearsLocation(t *testing.T) {
+	now := time.Now()
+	s := fixture(now)
+	s.TripStatus = "inactive"
+	s.LocationState = "inactive"
+	if valid(s, now) {
+		t.Fatal("inactive coordinates must not be published")
+	}
+	s.Latitude, s.Longitude, s.AccuracyM = nil, nil, nil
+	if !valid(s, now) {
+		t.Fatal("inactive transition must reach guardians")
+	}
+	s.TripStatus = "active"
+	if valid(s, now) {
+		t.Fatal("inconsistent active and inactive state")
+	}
+}
