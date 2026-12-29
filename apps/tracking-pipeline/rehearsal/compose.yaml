@@ -1,0 +1,90 @@
+# Disposable synthetic rehearsal. Deliberately separate from existing tracking-infra.
+services:
+  valkey:
+    image: valkey/valkey:8.1.13-alpine
+    command: ["valkey-server","/rehearsal/valkey.conf"]
+    volumes:
+      - "${REHEARSAL_DIR:?private rehearsal directory}/valkey.conf:/rehearsal/valkey.conf:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "VALKEYCLI_AUTH=$$(awk '/^requirepass / {print $$2}' /rehearsal/valkey.conf) valkey-cli ping | grep -qx PONG"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    networks: [synthetic]
+    mem_limit: 256m
+  centrifugo:
+    image: centrifugo/centrifugo:v6.10.6
+    entrypoint: ["centrifugo"]
+    command: ["-c","/rehearsal/centrifugo.json"]
+    volumes:
+      - "${REHEARSAL_DIR:?private rehearsal directory}/centrifugo.json:/rehearsal/centrifugo.json:ro"
+    depends_on:
+      valkey:
+        condition: service_healthy
+    networks: [synthetic]
+    mem_limit: 256m
+  snapshot-pilot:
+    build:
+      context: ..
+      target: broker
+    user: "10001:10001"
+    environment:
+      SAFEBUS_PIPELINE_MODE: isolated-pilot
+    volumes:
+      - "${REHEARSAL_DIR:?private rehearsal directory}/pipeline.json:/run/secrets/pipeline.json:ro"
+      - "${REHEARSAL_DIR:?private rehearsal directory}/broker-socket:/run/safebus-pipeline"
+    depends_on:
+      valkey:
+        condition: service_healthy
+      centrifugo:
+        condition: service_started
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    networks: [synthetic]
+  gps-ingress-pilot:
+    build:
+      context: ..
+      target: gps-receiver
+    user: "10002:10002"
+    environment:
+      SAFEBUS_INGRESS_MODE: isolated-pilot
+    volumes:
+      - "${REHEARSAL_DIR:?private rehearsal directory}/writer-socket:/run/safebus-ingress:ro"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    networks: [synthetic]
+  rehearsal:
+    image: node:24-alpine
+    working_dir: /source
+    user: "10002:10002"
+    group_add: ["10001"]
+    command: ["node","apps/tracking-pipeline/rehearsal/run.mjs"]
+    environment:
+      SAFEBUS_REHEARSAL_MODE: docker
+    volumes:
+      - "../../../package.json:/source/package.json:ro"
+      - "../../../apps/tracking-pipeline/rehearsal/run.mjs:/source/apps/tracking-pipeline/rehearsal/run.mjs:ro"
+      - "../../../apps/tracking-receiver/private-writer.mjs:/source/apps/tracking-receiver/private-writer.mjs:ro"
+      - "../../../services/tracking-ingestion/direct-batch.mjs:/source/services/tracking-ingestion/direct-batch.mjs:ro"
+      - "../../../apps/tracking-fanout/centrifugo-session.mjs:/source/apps/tracking-fanout/centrifugo-session.mjs:ro"
+      - "../../../apps/tracking-fanout/centrifugo-publisher.mjs:/source/apps/tracking-fanout/centrifugo-publisher.mjs:ro"
+      - "../../../apps/tracking-fanout/private-link.mjs:/source/apps/tracking-fanout/private-link.mjs:ro"
+      - "../../../apps/tracking-fanout/gateway.mjs:/source/apps/tracking-fanout/gateway.mjs:ro"
+      - "../../../apps/tracking-fanout/server.mjs:/source/apps/tracking-fanout/server.mjs:ro"
+      - "../../../apps/web/src/lib/trackingFanout.ts:/source/apps/web/src/lib/trackingFanout.ts:ro"
+      - "${REHEARSAL_DIR:?private rehearsal directory}/signing-key:/rehearsal/signing-key:ro"
+      - "${REHEARSAL_DIR:?private rehearsal directory}/broker-socket:/run/safebus-pipeline:ro"
+      - "${REHEARSAL_DIR:?private rehearsal directory}/writer-socket:/run/safebus-ingress"
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    networks: [synthetic]
+networks:
+  synthetic:
+    internal: true
