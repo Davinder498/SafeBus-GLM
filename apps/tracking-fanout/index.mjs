@@ -6,6 +6,10 @@ import { privatePath, serveGateway } from './private-link.mjs';
 import { fanoutConfig } from './config.mjs';
 import { gatewayDatabaseRoleAllowed } from './database-role.mjs';
 import { createFanoutDb } from './db.mjs';
+import { createSnapshotPilot } from './snapshot-pilot.mjs';
+import { createCentrifugoSessions, pilotEnabled, productionIntegrationEnabled } from './centrifugo-session.mjs';
+import { loadIntegrationScope } from '../../services/tracking-integration/scope.mjs';
+import { createCentrifugoPublisher } from './centrifugo-publisher.mjs';
 
 async function start() {
   // Mount only in the gateway unit. Keep the DSN out of both environments
@@ -15,6 +19,11 @@ async function start() {
     throw Error('Private service credential required');
   const dsn = (await readFile(directory + '/tracking-dsn', 'utf8')).trim();
   const config = fanoutConfig({ ...process.env, SAFEBUS_FANOUT_DATABASE_URL: dsn });
+  const pilot = createSnapshotPilot(process.env);
+  const sessionOnly = productionIntegrationEnabled(process.env);
+  const integrationScope = sessionOnly ? await loadIntegrationScope(directory) : undefined;
+  const centEnabled = pilotEnabled(process.env);
+  const signingKey = centEnabled ? (await readFile(directory+'/centrifugo-signing-key','utf8')).trim() : null;
   const path = await privatePath(config.port, process.getuid?.());
   const caPath = process.env.SAFEBUS_FANOUT_DATABASE_CA;
   if (!caPath) throw new Error('Tracking database CA required');
@@ -51,6 +60,7 @@ async function start() {
   });
   let gateway;
   let db;
+  let sessions;
   try {
     if (!(await gatewayDatabaseRoleAllowed(pool))) {
       console.error('Fan-out database role failed the startup privilege check');
@@ -65,16 +75,25 @@ async function start() {
       connectionString: config.connectionString,
       ssl,
       checkListener: gatewayDatabaseRoleAllowed,
-      onTopic: (topic) => gateway.notify('topic', topic),
-      onAdmin: (event) => gateway.notify('admin', event),
-      onAccessChanged: (key) => gateway.notify('acl', key),
-      onDisconnect: () => gateway.disconnect(),
+      onTopic: (topic) => { if (!sessionOnly) gateway.notify('topic', topic); sessions?.markDirty(topic); },
+      onAdmin: (event) => { if (!sessionOnly) gateway.notify('admin', event); },
+      onAccessChanged: (key) => { if (!sessionOnly) gateway.notify('acl', key); sessions?.invalidate(key); },
+      onDisconnect: () => { sessions?.disconnected(); gateway.disconnect(); },
     });
+    if (centEnabled) {
+      const publisher = createCentrifugoPublisher();
+      sessions = createCentrifugoSessions({db,verify,signingKey,
+        publish:publisher.publish,disconnect:publisher.disconnect,maxConnections:config.maxConnections,integrationScope});
+    }
     gateway = serveGateway({
       db,
       verify,
       project: config.project,
       maxConnections: config.maxConnections,
+      onAuthorizedSnapshot: pilot?.offer,
+      issueCentrifugoSession: sessions?.issue,
+      onPeerDisconnect: sessions?.disconnected,
+      sessionOnly,
     });
     // New grants, a changed provider baseline or a disabled login must stop
     // existing sessions too. Do not wait for all pool sockets to be recycled.
@@ -94,10 +113,15 @@ async function start() {
     }, 60000);
     audit.unref();
     db.start();
+    const expiry = integrationScope ? setTimeout(() => void stop(),Math.max(0,integrationScope.expiresAt*1000-Date.now())) : undefined;
+    expiry?.unref();
     const stop = async () => {
       process.removeListener('SIGINT', stop);
       process.removeListener('SIGTERM', stop);
+      clearTimeout(expiry);
       clearInterval(audit);
+      pilot?.close();
+      sessions?.close();
       await gateway.close();
       await db.close();
       await pool.end();
@@ -105,6 +129,8 @@ async function start() {
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
   } catch (error) {
+    pilot?.close();
+    sessions?.close();
     await gateway?.close();
     await db?.close();
     await pool.end();
@@ -115,3 +141,4 @@ start().catch(() => {
   console.error('Private tracking gateway startup failed');
   process.exitCode = 1;
 });
+

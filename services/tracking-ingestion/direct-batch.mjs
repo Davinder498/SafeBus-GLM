@@ -13,7 +13,7 @@ const fields=['p_tracking_token','p_device_credential','p_event_id','p_sequence'
 const fail=status=>({status,body:{error:status===401?'unauthorized':status===403?'forbidden':
   status===400?'invalid_request':'temporarily_unavailable'}});
 const finite=v=>v===null||(typeof v==='number'&&Number.isFinite(v));
-function validFix(f) {
+export function validFix(f) {
   return f&&typeof f==='object'&&!Array.isArray(f)&&Object.keys(f).length===fields.length&&
     fields.every(k=>Object.hasOwn(f,k))&&
     typeof f.p_tracking_token==='string'&&/^sbus_track_v1_[A-Za-z0-9_-]{40,80}$/.test(f.p_tracking_token)&&
@@ -197,3 +197,4 @@ export function createDirectGpsServer({batcher}={}){
   server.maxConnections=1000;
   return server;
 }
+

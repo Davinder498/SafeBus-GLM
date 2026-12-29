@@ -17,17 +17,20 @@ export default defineConfig(({ mode }) => {
     if (process.env[key] === undefined) process.env[key] = value;
   }
 
+  const isolatedCapacity =
+    mode === 'hosted-capacity' &&
+    typeof capacityTarget.projectRef === 'string' &&
+    /^[a-z0-9]{20}$/.test(capacityTarget.projectRef) &&
+    !['ckrkfylsyihwouvesypm', 'deladookciebwvqojhkv'].includes(capacityTarget.projectRef) &&
+    process.env.VITE_SUPABASE_URL === `https://${capacityTarget.projectRef}.supabase.co`;
   return {
     define: {
       __SAFEBUS_LIVE_ORIGIN__: JSON.stringify(liveOrigin(mode, process.env.VITE_SUPABASE_URL, process.env.SAFEBUS_LIVE_DELIVERY)),
       __SAFEBUS_CAPACITY_FANOUT_ORIGINS__: JSON.stringify(
-        mode === 'hosted-capacity' &&
-          typeof capacityTarget.projectRef === 'string' &&
-          /^[a-z0-9]{20}$/.test(capacityTarget.projectRef) &&
-          !['ckrkfylsyihwouvesypm', 'deladookciebwvqojhkv'].includes(capacityTarget.projectRef) &&
-          process.env.VITE_SUPABASE_URL === `https://${capacityTarget.projectRef}.supabase.co`
-          ? capacityTarget.relayOrigins
-          : [],
+        isolatedCapacity ? capacityTarget.relayOrigins : [],
+      ),
+      __SAFEBUS_CENTRIFUGO_PILOT__: JSON.stringify(
+        isolatedCapacity && process.env.SAFEBUS_FANOUT_CENTRIFUGO_PILOT === '1',
       ),
     },
     plugins: [react(), netlifyFunctionsPlugin(), themeHtmlPlugin()],
@@ -53,3 +56,4 @@ export default defineConfig(({ mode }) => {
     },
   };
 });
+

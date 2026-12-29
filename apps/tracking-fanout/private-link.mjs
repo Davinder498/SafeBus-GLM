@@ -48,13 +48,13 @@ function protocol(socket, receive) {
   };
 }
 
-export function serveGateway({ db, verify, maxConnections, project }) {
+export function serveGateway({ db, verify, maxConnections, project, onAuthorizedSnapshot, issueCentrifugoSession, onPeerDisconnect, sessionOnly = false }) {
   let peer = null;
   let send;
   const server = createServer((socket) => {
     if (peer || !db.health().listening) return socket.destroy();
     peer = socket;
-    const gateway = createTrackingGateway({ db, verify, maxConnections });
+    const gateway = createTrackingGateway({ db, verify, maxConnections, onAuthorizedSnapshot, issueCentrifugoSession, sessionOnly });
     let pending = 0;
     const write = protocol(socket, (frame) => {
       if (!Array.isArray(frame) || frame.length !== 2) return socket.destroy();
@@ -79,6 +79,7 @@ export function serveGateway({ db, verify, maxConnections, project }) {
     socket.on('close', () => {
       clearInterval(heartbeat);
       gateway.close();
+      onPeerDisconnect?.();
       if (peer === socket) {
         peer = null;
         send = null;
@@ -194,6 +195,7 @@ export function connectGateway({ path, project, onTopic, onAdmin, onAccessChange
       pendingGatewayRequests: pending.size,
     }),
     verify: (bearer) => request(['verify', bearer]),
+    issueCentrifugoSession: (bearer, topics) => request(['centrifugo-session', bearer, topics]),
     releaseSession: (session) => {
       if (session?.handle && listening) {
         const active = socket;
@@ -207,3 +209,4 @@ export function connectGateway({ path, project, onTopic, onAdmin, onAccessChange
     authorizedViewers: (topic, viewers) => request(['snapshot', topic, null, handles(viewers)]),
   };
 }
+

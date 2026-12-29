@@ -1,0 +1,62 @@
+# Dedicated one-run QA stack; never join existing Docker networks or publish ports.
+services:
+  valkey:
+    image: valkey/valkey:8.1.13-alpine
+    command: ["valkey-server","/qa/valkey.conf"]
+    volumes:
+      - "${QA_RUNTIME:?private runtime}/valkey.conf:/qa/valkey.conf:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(awk '/^requirepass / {print $$2}' /qa/valkey.conf) valkey-cli ping | grep -qx PONG"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    networks: [qa]
+    mem_limit: 256m
+  centrifugo:
+    image: centrifugo/centrifugo:v6.10.6
+    entrypoint: ["centrifugo"]
+    command: ["-c","/qa/centrifugo.json"]
+    volumes:
+      - "${QA_RUNTIME:?private runtime}/centrifugo.json:/qa/centrifugo.json:ro"
+    depends_on:
+      valkey:
+        condition: service_healthy
+    networks: [qa]
+    mem_limit: 256m
+  snapshot-pilot:
+    build:
+      context: ..
+      target: broker
+    user: "10001:10001"
+    environment:
+      SAFEBUS_PIPELINE_MODE: isolated-pilot
+    volumes:
+      - "${QA_RUNTIME:?private runtime}/pipeline.json:/run/secrets/pipeline.json:ro"
+      - "/run/safebus-pipeline:/run/safebus-pipeline"
+    depends_on:
+      valkey:
+        condition: service_healthy
+      centrifugo:
+        condition: service_started
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    networks: [qa]
+  gps-ingress-pilot:
+    build:
+      context: ..
+      target: gps-receiver
+    user: "10002:10002"
+    environment:
+      SAFEBUS_INGRESS_MODE: isolated-pilot
+    volumes:
+      - "/run/safebus-ingress:/run/safebus-ingress:ro"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    networks: [qa]
+networks:
+  qa:
+    internal: true

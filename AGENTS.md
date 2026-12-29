@@ -47,6 +47,13 @@ Consult official technical documentation when needed.
   monitoring, stop controls and applicable spending approval. No uncontrolled production
   load testing, unreviewed fixture writes or blanket cleanup. Never reuse
   [Recovery-only exceptions](docs/qa/recovery-api-verification-2026-11-18.md) in production.
+  The owner also authorizes a single synthetic one-bus functional integration
+  with up to 50 guardians on that project, under the same protected controls.
+  Follow [Dell integration](docs/qa/dell-production-integration.md); this is not
+  a second capacity qualification or approval to expose public listeners.
+  The owner approves retaining the marked QA district disabled after the
+  integration, with test accounts and tracking credentials retired through
+  protected procedures and ordinary retention rules unchanged.
 
 ## Security and customer experience
 
@@ -91,7 +98,13 @@ Consult official technical documentation when needed.
 - Prepare, rehearse, apply and verify required Supabase migrations and configuration
   through [protected database procedures](docs/qa/existing-project-security-rehearsal.md#standing-database-controls-and-limited-approvals).
   Preserve production data. No resets, migration replay, environment spoofing,
-  Docker commands or local Supabase startup. Pending SQL does not prove deployment.
+  local Supabase startup. Pending SQL does not prove deployment.
+- Owner-approved Dell WSL2 tracking infrastructure may use Docker solely for
+  the isolated Go, Valkey and Centrifugo services. No production credentials,
+  real data, public listener or fleet traffic may be introduced through that
+  exception before protected activation and security verification. Do not
+  delete existing containers, volumes or unrelated services. Existing cloud
+  Supabase remains the production database and authentication provider.
 - Complete applicable protected deployments with recovery evidence and rollback
   plans. Verify the deployed artifact and affected workflows. Distinguish merge,
   release, deployment, live verification and commercial launch. Never claim
@@ -100,3 +113,4 @@ Consult official technical documentation when needed.
   human approvals or irreversible high-risk actions. Do not enable paid services,
   upgrades or overages without approval. Report verified results, limitations
   and specific blockers. Resume independently when required approvals are recorded.
+

@@ -22,6 +22,8 @@ export function createFanoutServer({
   maxConnections = 20000,
   setupTimeoutMs = 8000,
   health = () => ({}),
+  issueCentrifugoSession,
+  sessionOnly = false,
   log = () => {},
 } = {}) {
   if (!core || typeof authorize !== 'function' || typeof verify !== 'function')
@@ -92,7 +94,7 @@ export function createFanoutServer({
       return;
     }
     const origin = request.headers.origin;
-    if (origin === 'https://localhost' || origin === 'https://safebus.kids') {
+    if (!sessionOnly && (origin === 'https://localhost' || origin === 'https://safebus.kids')) {
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Vary', 'Origin');
       if (request.method === 'OPTIONS' && url.pathname === '/tracking/live') {
@@ -121,7 +123,31 @@ export function createFanoutServer({
       response.end(body);
       return;
     }
-    if (request.method !== 'GET' || url.pathname !== '/tracking/live') {
+    if (issueCentrifugoSession && url.pathname === '/tracking/centrifugo/session') {
+      const reply = (status, value) => {
+        response.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store'});
+        response.end(value ? JSON.stringify(value) : '');
+      };
+      if (request.method !== 'POST' || url.search ||
+          request.headers['content-type'] !== 'application/json') return reply(400);
+      const header = request.headers.authorization;
+      if (typeof header !== 'string' || header.length > 8199 ||
+          !/^Bearer [A-Za-z0-9._~-]+$/.test(header)) return reply(401);
+      if (!health().listening) return reply(503);
+      try {
+        const chunks=[];let size=0;
+        for await (const chunk of request) {
+          size+=chunk.length;if(size>4096){reply(413);request.destroy();return;}
+          chunks.push(chunk);
+        }
+        let body;
+        try {body=JSON.parse(Buffer.concat(chunks).toString('utf8'));} catch {return reply(400);}
+        if (!body || Object.keys(body).length!==1 || !Array.isArray(body.topics)) return reply(400);
+        const grant=await issueCentrifugoSession(header.slice(7),body.topics);
+        return grant ? reply(200,grant) : reply(403);
+      } catch {return reply(503);}
+    }
+    if (sessionOnly || request.method !== 'GET' || url.pathname !== '/tracking/live') {
       countStatus(404);
       response.writeHead(404, { 'Content-Type': 'text/plain' });
       response.end('Not found');
@@ -443,3 +469,4 @@ export function createFanoutServer({
     },
   };
 }
+

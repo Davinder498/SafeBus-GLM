@@ -1,0 +1,20 @@
+# Overlay the existing Dell tracking-infra/compose.yaml. No public ports.
+# The operator provides a reviewed source path, secret file and private socket directory.
+services:
+  snapshot-pilot:
+    build:
+      context: ${SAFEBUS_PIPELINE_SOURCE:?set reviewed local repository path}/apps/tracking-pipeline
+      target: broker
+    user: "10001:10001"
+    environment:
+      SAFEBUS_PIPELINE_MODE: isolated-pilot
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 128
+    restart: "no"
+    volumes:
+      - ${SAFEBUS_PIPELINE_SECRET_FILE:?set private pilot secret file}:/run/secrets/pipeline.json:ro
+      - ${SAFEBUS_PIPELINE_SOCKET_DIR:?set private socket directory}:/run/safebus-pipeline
+    networks: [tracking]

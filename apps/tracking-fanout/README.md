@@ -66,3 +66,13 @@ end before admitting new sessions. Keep the public edge disabled until reviewed
 release and live verification. Roll back by disabling stream opt-in, draining and
 stopping the relay and gateway, then restoring the reviewed NOLOGIN state before
 database recovery. Never restore direct database access to the public relay.
+
+
+## Isolated Dell snapshot pilot (disabled by default)
+
+The optional private Go/Valkey/Centrifugo snapshot path is described in
+[tracking-pipeline/README.md](../tracking-pipeline/README.md). It is restricted
+to the reviewed non-production hosted-capacity target and never replaces the
+public relay, guardian authorization or database delivery contract. Do not
+activate it on production or attach real data.
+
