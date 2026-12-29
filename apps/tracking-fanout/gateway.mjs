@@ -10,7 +10,7 @@ const denied = () => {
 // One capability table per private connection. Only the signed verifier can
 // populate it. No claims, SQL, account IDs or channel names from the relay
 // are forwarded to Postgres. Identity is not a cached access decision.
-export function createTrackingGateway({ db, verify, maxConnections, now = Date.now }) {
+export function createTrackingGateway({ db, verify, maxConnections, now = Date.now, onAuthorizedSnapshot }) {
   if (
     !Number.isSafeInteger(maxConnections) ||
     maxConnections < 1 ||
@@ -97,7 +97,13 @@ export function createTrackingGateway({ db, verify, maxConnections, now = Date.n
       audience,
       representative && representative.exp * 1000 > now() ? representative : audience[0],
     );
-    return { snapshot: result.snapshot, allowed: expand(result.allowed) };
+    const allowed = expand(result.allowed);
+    // Pilot only: the sink cannot authorize a viewer or change the response.
+    // Emit once for the shared bus read, not for each member of its audience.
+    if (!closed && db.health().listening && result.snapshot && allowed?.some(Boolean)) {
+      try { onAuthorizedSnapshot?.(topic, result.snapshot); } catch { /* existing delivery stays authoritative */ }
+    }
+    return { snapshot: result.snapshot, allowed };
   }
   return {
     request,
@@ -107,3 +113,4 @@ export function createTrackingGateway({ db, verify, maxConnections, now = Date.n
     },
   };
 }
+
