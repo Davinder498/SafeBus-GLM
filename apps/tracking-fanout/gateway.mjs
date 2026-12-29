@@ -10,7 +10,7 @@ const denied = () => {
 // One capability table per private connection. Only the signed verifier can
 // populate it. No claims, SQL, account IDs or channel names from the relay
 // are forwarded to Postgres. Identity is not a cached access decision.
-export function createTrackingGateway({ db, verify, maxConnections, now = Date.now, onAuthorizedSnapshot }) {
+export function createTrackingGateway({ db, verify, maxConnections, now = Date.now, onAuthorizedSnapshot, issueCentrifugoSession }) {
   if (
     !Number.isSafeInteger(maxConnections) ||
     maxConnections < 1 ||
@@ -29,6 +29,10 @@ export function createTrackingGateway({ db, verify, maxConnections, now = Date.n
   async function request(message) {
     if (closed || !db.health().listening || !Array.isArray(message)) return denied();
     const [action, subject, ticket, viewers] = message;
+    if (action === 'centrifugo-session' && message.length === 3) {
+      if (typeof issueCentrifugoSession !== 'function') return denied();
+      return issueCentrifugoSession(subject, ticket);
+    }
     if (action === 'verify' && message.length === 2) {
       if (typeof subject !== 'string' || !subject.length || subject.length > 8192) return null;
       const claims = await verify(subject);
