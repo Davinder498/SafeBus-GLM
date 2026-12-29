@@ -26,25 +26,72 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const maxBody = 8192
+const maxBody = 65536
 const ttl = 120 * time.Second
 
 var topicPattern = regexp.MustCompile("^safebus:bus:[a-f0-9]{64}$")
+var channelPattern = regexp.MustCompile("^safebus-guardian-[a-f0-9]{64}-[a-f0-9]{32}$")
+var idPattern = regexp.MustCompile("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+var revisionPattern = regexp.MustCompile("^[a-f0-9]{64}$")
+
+type StopProgress struct {
+	Order         int    `json:"order"`
+	ServiceState  string `json:"serviceState"`
+	EtaStatus     string `json:"etaStatus"`
+	EtaMinMinutes *int   `json:"etaMinMinutes"`
+}
+type SharedProgress struct {
+	Revision string         `json:"revision"`
+	Position *float64       `json:"position"`
+	Source   *string        `json:"source"`
+	Stops    []StopProgress `json:"stops"`
+}
+
+func contains(s string, values ...string) bool {
+	for _, v := range values {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+func validProgress(p *SharedProgress) bool {
+	if p == nil {
+		return true
+	}
+	if !revisionPattern.MatchString(p.Revision) || p.Stops == nil || len(p.Stops) > 512 ||
+		(p.Position != nil && !inRange(p.Position, 0, float64(len(p.Stops)-1))) ||
+		(p.Source != nil && !contains(*p.Source, "route_shape", "stop_sequence")) {
+		return false
+	}
+	for _, s := range p.Stops {
+		if s.Order < 0 || !contains(s.ServiceState, "passed", "at_stop", "next", "upcoming", "unavailable") ||
+			!contains(s.EtaStatus, "available", "arriving_soon", "passed", "paused", "unavailable") ||
+			(s.EtaMinMinutes != nil && *s.EtaMinMinutes < 0) {
+			return false
+		}
+	}
+	return true
+}
 
 type Snapshot struct {
-	Topic         string     `json:"topic"`
-	Version       int64      `json:"version"`
-	RecordedAt    *time.Time `json:"recordedAt"`
-	BusNumber     string     `json:"busNumber"`
-	TripStatus    string     `json:"tripStatus"`
-	LocationState string     `json:"locationState"`
-	Latitude      *float64   `json:"latitude"`
-	Longitude     *float64   `json:"longitude"`
-	AccuracyM     *float64   `json:"accuracyM"`
+	Topic         string          `json:"topic"`
+	Channel       string          `json:"channel,omitempty"`
+	Progress      *SharedProgress `json:"progress,omitempty"`
+	Version       int64           `json:"version"`
+	RecordedAt    *time.Time      `json:"recordedAt"`
+	BusNumber     string          `json:"busNumber"`
+	TripStatus    string          `json:"tripStatus"`
+	LocationState string          `json:"locationState"`
+	Latitude      *float64        `json:"latitude"`
+	Longitude     *float64        `json:"longitude"`
+	AccuracyM     *float64        `json:"accuracyM"`
 }
 
 func valid(s Snapshot, now time.Time) bool {
-	if !topicPattern.MatchString(s.Topic) || s.Version <= 0 || s.Version > 9007199254740991 ||
+	if !topicPattern.MatchString(s.Topic) ||
+		(s.Channel != "" && (!channelPattern.MatchString(s.Channel) || !strings.HasPrefix(s.Channel, "safebus-guardian-"+strings.TrimPrefix(s.Topic, "safebus:bus:")+"-"))) ||
+		!validProgress(s.Progress) || (s.Progress != nil && (s.LocationState != "fresh" || s.TripStatus != "active")) || s.Version <= 0 || s.Version > 9007199254740991 ||
 		s.BusNumber == "" || len(s.BusNumber) > 128 || (s.TripStatus != "active" && s.TripStatus != "paused") {
 		return false
 	}
@@ -97,7 +144,18 @@ type stateStore interface {
 }
 type valkeyState struct{ client *redis.Client }
 
-func cacheKey(s Snapshot) string { return "safebus:pipeline:pilot:" + s.Topic }
+func cacheKey(s Snapshot) string {
+	if s.Channel != "" {
+		return "safebus:pipeline:pilot:" + s.Channel
+	}
+	return "safebus:pipeline:pilot:" + s.Topic
+}
+func channelFor(s Snapshot) string {
+	if s.Channel != "" {
+		return s.Channel
+	}
+	return "safebus-pilot-" + strings.TrimPrefix(s.Topic, "safebus:bus:")
+}
 func (v valkeyState) stage(ctx context.Context, s Snapshot, b []byte) (bool, error) {
 	n, e := stageScript.Run(ctx, v.client, []string{cacheKey(s)}, s.Version, string(b), s.LocationState, int(ttl.Seconds())).Int()
 	return n == 1, e
@@ -123,16 +181,19 @@ type centrifugo struct {
 
 func (c centrifugo) publish(ctx context.Context, s Snapshot, b []byte) error {
 	sum := sha256.Sum256(b)
-	// Use an un-namespaced, private channel; no guardian receives a token here.
+	// A guardian generation is supplied only by the private authorization gateway.
 	payload, err := json.Marshal(struct {
 		Channel        string          `json:"channel"`
 		Data           json.RawMessage `json:"data"`
 		IdempotencyKey string          `json:"idempotency_key"`
-	}{"safebus-pilot-" + strings.TrimPrefix(s.Topic, "safebus:bus:"), b, hex.EncodeToString(sum[:])})
+	}{channelFor(s), b, hex.EncodeToString(sum[:])})
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
+	return c.call(ctx, c.endpoint, payload)
+}
+func (c centrifugo) call(ctx context.Context, endpoint string, payload []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -154,6 +215,17 @@ func (c centrifugo) publish(ctx context.Context, s Snapshot, b []byte) error {
 	return nil
 }
 
+func (c centrifugo) disconnect(ctx context.Context, user string) error {
+	b, e := json.Marshal(map[string]any{"user": user, "disconnect": map[string]any{"code": 3501, "reason": "authorization_changed"}})
+	if e != nil {
+		return e
+	}
+	return c.call(ctx, strings.TrimSuffix(c.endpoint, "/publish")+"/disconnect", b)
+}
+
+type disconnector interface {
+	disconnect(context.Context, string) error
+}
 type broker struct {
 	state   stateStore
 	out     publisher
@@ -164,7 +236,7 @@ type broker struct {
 
 func (b *broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.URL.Path != "/internal/v1/snapshot" || r.URL.RawQuery != "" {
+	if (r.URL.Path != "/internal/v1/snapshot" && r.URL.Path != "/internal/v1/disconnect") || r.URL.RawQuery != "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -186,6 +258,22 @@ func (b *broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
+	if r.URL.Path == "/internal/v1/disconnect" {
+		var body struct {
+			User string `json:"user"`
+		}
+		if d.Decode(&body) != nil || d.Decode(new(any)) != io.EOF || !idPattern.MatchString(body.User) {
+			w.WriteHeader(400)
+			return
+		}
+		out, ok := b.out.(disconnector)
+		if !ok || out.disconnect(r.Context(), body.User) != nil {
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+		return
+	}
 	var s Snapshot
 	if d.Decode(&s) != nil || d.Decode(new(any)) != io.EOF || !valid(s, b.now()) {
 		w.WriteHeader(400)
