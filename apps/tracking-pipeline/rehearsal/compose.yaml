@@ -70,6 +70,7 @@ services:
       - "../../../apps/tracking-pipeline/rehearsal/run.mjs:/source/apps/tracking-pipeline/rehearsal/run.mjs:ro"
       - "../../../apps/tracking-receiver/private-writer.mjs:/source/apps/tracking-receiver/private-writer.mjs:ro"
       - "../../../services/tracking-ingestion/direct-batch.mjs:/source/services/tracking-ingestion/direct-batch.mjs:ro"
+      - "../../../services/tracking-integration/scope.mjs:/source/services/tracking-integration/scope.mjs:ro"
       - "../../../apps/tracking-fanout/centrifugo-session.mjs:/source/apps/tracking-fanout/centrifugo-session.mjs:ro"
       - "../../../apps/tracking-fanout/centrifugo-publisher.mjs:/source/apps/tracking-fanout/centrifugo-publisher.mjs:ro"
       - "../../../apps/tracking-fanout/private-link.mjs:/source/apps/tracking-fanout/private-link.mjs:ro"

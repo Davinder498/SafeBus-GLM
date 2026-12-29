@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { parseIntegrationScope, scopeActive } from '../../services/tracking-integration/scope.mjs';
 
 const topicPattern = /^safebus:bus:[a-f0-9]{64}$/;
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -8,7 +9,12 @@ const maxAudience = 512;
 const maxPending = 32;
 const grantSeconds = 300;
 
+export function productionIntegrationEnabled(env) {
+  return env.SAFEBUS_FANOUT_CENTRIFUGO_PILOT==='production-integration' &&
+    env.SAFEBUS_FANOUT_TARGET==='production';
+}
 export function pilotEnabled(env) {
+  if (productionIntegrationEnabled(env)) return true;
   if (env.SAFEBUS_FANOUT_CENTRIFUGO_PILOT === undefined) return false;
   if (env.SAFEBUS_FANOUT_CENTRIFUGO_PILOT !== '1' ||
       env.SAFEBUS_FANOUT_TARGET !== 'hosted-capacity')
@@ -21,11 +27,13 @@ export function pilotEnabled(env) {
 // current audience. If membership becomes unsafe, retire the generation,
 // disconnect its issued users and stop all publications to that channel.
 export function createCentrifugoSessions({ db, verify, signingKey, publish, disconnect,
-  maxConnections = 5000, now = Date.now } = {}) {
+  maxConnections = 5000, now = Date.now, integrationScope } = {}) {
   if (!db || typeof verify !== 'function' || typeof publish !== 'function' ||
       typeof disconnect !== 'function' || typeof signingKey !== 'string' ||
       signingKey.length < 32 || !Number.isSafeInteger(maxConnections) || maxConnections < 1)
     throw Error('Invalid Centrifugo pilot configuration');
+  const scope=integrationScope===undefined?null:parseIntegrationScope(integrationScope,now());
+  if (scope && maxConnections>scope.guardianIds.length) maxConnections=scope.guardianIds.length;
   let closed = false, epoch = 0, pending = 0;
   const buses = new Map();
   const sessions = new Map();
@@ -99,19 +107,22 @@ export function createCentrifugoSessions({ db, verify, signingKey, publish, disc
         !Array.isArray(topics) || topics.length<1 || topics.length>maxTopics ||
         topics.some(t=>typeof t!=='string'||!topicPattern.test(t)) ||
         new Set(topics).size!==topics.length) return null;
+    if (scope && (!scopeActive(scope,now()) || topics[0]!==scope.topic)) return null;
     pending++;
     const captured=epoch;
     try {
       const claims=await verify(bearer);
       if (!claims || !claims.sub || !claims.session_id || !Number.isSafeInteger(claims.exp)) return null;
+      if (scope && !scope.guardianIds.includes(claims.sub)) return null;
       const selected=[...topics].sort();
       const identity=claims.session_id+':'+selected.join(',');
       let exp=Math.min(claims.exp,Math.floor(now()/1000)+grantSeconds);
+      if (scope) exp=Math.min(exp,scope.expiresAt);
       const keys=new Set([hash('profile:'+claims.sub)]);
       const snapshots=[];
       for (const topic of selected) {
         const grant=await db.authorize(topic,claims);
-        if (!grant || typeof grant.scope!=='string') return null;
+        if (!grant || typeof grant.scope!=='string' || (scope && grant.scope!==scope.tenantId)) return null;
         if (grant.until!=null) {
           if (!Number.isFinite(grant.until)) return null;
           exp=Math.min(exp,Math.floor(grant.until));

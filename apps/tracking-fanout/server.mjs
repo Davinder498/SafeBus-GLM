@@ -23,6 +23,7 @@ export function createFanoutServer({
   setupTimeoutMs = 8000,
   health = () => ({}),
   issueCentrifugoSession,
+  sessionOnly = false,
   log = () => {},
 } = {}) {
   if (!core || typeof authorize !== 'function' || typeof verify !== 'function')
@@ -93,7 +94,7 @@ export function createFanoutServer({
       return;
     }
     const origin = request.headers.origin;
-    if (origin === 'https://localhost' || origin === 'https://safebus.kids') {
+    if (!sessionOnly && (origin === 'https://localhost' || origin === 'https://safebus.kids')) {
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Vary', 'Origin');
       if (request.method === 'OPTIONS' && url.pathname === '/tracking/live') {
@@ -146,7 +147,7 @@ export function createFanoutServer({
         return grant ? reply(200,grant) : reply(403);
       } catch {return reply(503);}
     }
-    if (request.method !== 'GET' || url.pathname !== '/tracking/live') {
+    if (sessionOnly || request.method !== 'GET' || url.pathname !== '/tracking/live') {
       countStatus(404);
       response.writeHead(404, { 'Content-Type': 'text/plain' });
       response.end('Not found');

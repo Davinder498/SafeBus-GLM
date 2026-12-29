@@ -47,6 +47,10 @@ Consult official technical documentation when needed.
   monitoring, stop controls and applicable spending approval. No uncontrolled production
   load testing, unreviewed fixture writes or blanket cleanup. Never reuse
   [Recovery-only exceptions](docs/qa/recovery-api-verification-2026-11-18.md) in production.
+  The owner also authorizes a single synthetic one-bus functional integration
+  with up to 50 guardians on that project, under the same protected controls.
+  Follow [Dell integration](docs/qa/dell-production-integration.md); this is not
+  a second capacity qualification or approval to expose public listeners.
 
 ## Security and customer experience
 

@@ -14,9 +14,9 @@ const validOutcome = (x) =>
 
 // The Go receiver batches transport only. This private writer independently
 // verifies every bearer and exact driver fix and keeps the existing commit RPC.
-export function createPrivateGpsWriter({ verify, write, maxActive = 4 } = {}) {
+export function createPrivateGpsWriter({ verify, write, maxActive = 4, forwardBearer = false } = {}) {
   if (typeof verify !== 'function' || typeof write !== 'function' ||
-      !Number.isInteger(maxActive) || maxActive < 1 || maxActive > 4)
+      typeof forwardBearer !== 'boolean' || !Number.isInteger(maxActive) || maxActive < 1 || maxActive > 4)
     throw Error('Invalid private GPS writer configuration');
   let active = 0;
   let closed = false;
@@ -44,10 +44,10 @@ export function createPrivateGpsWriter({ verify, write, maxActive = 4 } = {}) {
         if (closed || !principal || devices.has(device) || principals.has(principal)) return;
         devices.add(device);
         principals.add(principal);
-        admitted.push({ index, device, principal, item: { id: randomUUID(), claims, fix: item.fix } });
+        admitted.push({ index, device, principal, item: { id: randomUUID(), claims, fix: item.fix, ...(forwardBearer ? {bearer:item.bearer} : {}) } });
       }));
       if (!admitted.length) return outcomes;
-      // One bounded DB transaction; never respond with success before COMMIT.
+      // Never respond with success before the selected writer confirms commit.
       const committed = await write(admitted.map(entry => entry.item));
       if (!(committed instanceof Map)) return outcomes;
       for (const entry of admitted) {

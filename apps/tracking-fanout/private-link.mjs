@@ -48,13 +48,13 @@ function protocol(socket, receive) {
   };
 }
 
-export function serveGateway({ db, verify, maxConnections, project, onAuthorizedSnapshot, issueCentrifugoSession, onPeerDisconnect }) {
+export function serveGateway({ db, verify, maxConnections, project, onAuthorizedSnapshot, issueCentrifugoSession, onPeerDisconnect, sessionOnly = false }) {
   let peer = null;
   let send;
   const server = createServer((socket) => {
     if (peer || !db.health().listening) return socket.destroy();
     peer = socket;
-    const gateway = createTrackingGateway({ db, verify, maxConnections, onAuthorizedSnapshot, issueCentrifugoSession });
+    const gateway = createTrackingGateway({ db, verify, maxConnections, onAuthorizedSnapshot, issueCentrifugoSession, sessionOnly });
     let pending = 0;
     const write = protocol(socket, (frame) => {
       if (!Array.isArray(frame) || frame.length !== 2) return socket.destroy();

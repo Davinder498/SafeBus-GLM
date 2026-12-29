@@ -47,3 +47,32 @@ test('production cannot enable pilot',()=>{
  assert.equal(pilotEnabled({}),false);assert.throws(()=>pilotEnabled({SAFEBUS_FANOUT_TARGET:'production',SAFEBUS_FANOUT_CENTRIFUGO_PILOT:'1'}));
  assert.equal(pilotEnabled({SAFEBUS_FANOUT_TARGET:'hosted-capacity',SAFEBUS_FANOUT_CENTRIFUGO_PILOT:'1'}),true);
 });
+
+import {createTrackingGateway} from '../../apps/tracking-fanout/gateway.mjs';
+test('explicit production integration permits only the scoped tenant, bus and guardians until expiry',async()=>{
+ const id=n=>'ab000000-0000-0000-0000-'+String(n).padStart(12,'0');
+ let clock=Date.now(),reads=0,authorizations=0,wrongScope=false;
+ const scope={runId:id(1),tenantId:id(2),driverId:id(3),guardianIds:[id(4)],topic,
+   trackingTokenSha256:'f'.repeat(64),deviceCredentialSha256:'e'.repeat(64),expiresAt:Math.floor(clock/1000)+60};
+ const db={health:()=>({listening:true}),authorize:async()=>{authorizations++;return {scope:wrongScope?id(9):scope.tenantId}},
+  readAudience:async()=>{reads++;return {snapshot:{topic,version:1},allowed:[true]}}};
+ const sessions=createCentrifugoSessions({db,verify:async sub=>({sub,session_id:sub,exp:scope.expiresAt+600}),signingKey:'x'.repeat(64),
+   publish:async()=>{},disconnect:async()=>{},now:()=>clock,integrationScope:scope});
+ try {
+  assert.equal(pilotEnabled({SAFEBUS_FANOUT_TARGET:'production',SAFEBUS_FANOUT_CENTRIFUGO_PILOT:'production-integration'}),true);
+  assert.throws(()=>pilotEnabled({SAFEBUS_FANOUT_TARGET:'recovery',SAFEBUS_FANOUT_CENTRIFUGO_PILOT:'production-integration'}));
+  assert.equal(await sessions.issue(id(9),[topic]),null);
+  assert.equal(await sessions.issue(id(4),[other]),null);
+  assert.equal(authorizations,0);assert.equal(reads,0);
+  wrongScope=true;assert.equal(await sessions.issue(id(4),[topic]),null);assert.equal(reads,0);
+  wrongScope=false;assert.equal((await sessions.issue(id(4),[topic])).expiresAt,scope.expiresAt);
+  const gateway=createTrackingGateway({db,verify:async()=>{throw Error('must not verify')},maxConnections:1,
+    issueCentrifugoSession:sessions.issue,sessionOnly:true});
+  await assert.rejects(gateway.request(['verify','actor']));
+  await assert.rejects(gateway.request(['snapshot',topic,'ticket']));
+  assert.ok(await gateway.request(['centrifugo-session',id(4),[topic]]));
+  clock=scope.expiresAt*1000;sessions.sweep();
+  assert.equal(sessions.stats().sessions,0);assert.equal(await sessions.issue(id(4),[topic]),null);
+  gateway.close();
+ }finally{sessions.close()}
+});
