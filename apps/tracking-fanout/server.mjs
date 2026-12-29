@@ -420,7 +420,10 @@ export function createFanoutServer({
     listen(port, host = '127.0.0.1') {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
-        server.listen(port, host, () => {
+        // Absorb a reconnect burst at the socket boundary without raising
+        // the number of admitted or in-flight authenticated streams.
+        const backlog = Math.min(4096, Math.max(511, maxConnections * 2));
+        server.listen(port, host, backlog, () => {
           server.removeListener('error', reject);
           resolve(server.address());
         });

@@ -111,3 +111,20 @@ test('a listener reconnect reconciles every subscribed bus exactly once', async 
   assert.equal(db.health().listenerEpoch, 3);
   await db.close();
 });
+
+test('saturation rejects reads before queueing and releases admission after failure', async () => {
+  let fail;
+  const blocked = new Promise((_,reject)=> { fail=reject; });
+  let calls=0;
+  const db = createFanoutDb({connectionString:'fixture', maxPendingReads:1, pool:{
+    query: async () => ++calls === 1 ? blocked : {rows:[{grant:{ok:true}}]},
+  }});
+  const first=db.load('topic',{});
+  await assert.rejects(db.authorize('topic',{}),/limit reached/);
+  assert.equal(calls,1);
+  assert.equal(db.health().rejectedReads,1);
+  fail(Error('busy'));
+  await assert.rejects(first,/busy/);
+  assert.ok(await db.authorize('topic',{}));
+  assert.equal(db.health().pendingReads,0);
+});
