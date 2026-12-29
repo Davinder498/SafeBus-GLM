@@ -68,11 +68,12 @@ verification passed. Read-only inspection confirmed 16 enabled triggers and
 the guardian and admin functions. Do not rerun the install. The source files
 remain under pending; this evidence covers only that pair.
 
-The relay role `safebus_tracking_fanout` remains `NOLOGIN`. The startup check
-also rejects effective `PUBLIC` access to ten functions and two tables in the
-provider-owned `net` schema. The release operator cannot change schema usage.
-Resolve this with the provider before provisioning a login. Do not relax the
-role check. Enabling login changes the recovery fingerprint; restore
+The database role `safebus_tracking_fanout` remains `NOLOGIN`. Never supply a login
+to the HTTP relay. The owner retained the provider-wide grant on 2026-12-29.
+[Gateway isolation](../../apps/tracking-fanout/README.md) supersedes the prior
+provider-removal prerequisite only for the private gateway. The direct database
+check still rejects this grant. No login or host release is implied.
+Enabling login changes the recovery fingerprint; restore
 the reviewed role state before database rollback. GET on the live path returned HTML and the Android
 preflight returned 200 rather than 204. No fleet stage or real-device
 delivery was measured.
@@ -120,9 +121,10 @@ are not live-delivery evidence. A slower/offline phone is not a passing sample.
    evidence is missing, inspect the catalog and reconcile before any retry.
    Do not replay either file.
 
-2. Run the reviewed tracking service with the restricted relay login, trusted
+2. Start the isolated gateway with its reviewed gateway-only credential, trusted
    database CA file (`SAFEBUS_FANOUT_DATABASE_CA`), verified issuer, production
-   target and no coalescing. Route **only** GET and OPTIONS
+   target and no coalescing. Start its credential-free relay under a separate
+   OS identity. Route **only** GET and OPTIONS
    `https://safebus.kids/tracking/live` to the private relay before the SPA rewrite.
    Require TLS, preserve Authorization, stream without compression, buffering,
    redirects or caching, and suppress access logs for this path. Never expose
@@ -169,7 +171,7 @@ or distinct private source addresses rather than exhausting one ephemeral port r
 Disable URL logging and response buffering at every hop. Do not
 route to an empty ring, publish a health route or point the SPA at itself.
 
-Use twelve processes, ports 8081 through 8092, each with
+Use twelve relay/gateway pairs, ports 8081 through 8092, each with
 `SAFEBUS_FANOUT_MAX_CONNECTIONS=55000` and `SAFEBUS_FANOUT_POOL_SIZE=2`.
 This is an explicit deployment profile, not a change to the default admission
 limit. Allow at most 36 database connections (12 listeners + 24 reads), including

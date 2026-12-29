@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createTrackingGateway } from '../../apps/tracking-fanout/gateway.mjs';
+import { connectGateway, serveGateway } from '../../apps/tracking-fanout/private-link.mjs';
+import { createFanoutServer } from '../../apps/tracking-fanout/server.mjs';
+import { createFanoutCore } from '../../services/tracking-fanout/core.mjs';
 import { createFanoutDb } from '../../apps/tracking-fanout/db.mjs';
-import { fanoutConfig, renewalSweepIntervalMs } from '../../apps/tracking-fanout/config.mjs';
+import {
+  fanoutConfig,
+  renewalSweepIntervalMs,
+  relayConfig,
+} from '../../apps/tracking-fanout/config.mjs';
 
 test('three-second cadence requires the reviewed non-production capacity target', () => {
   const projectRef = 'abcdefghijklmnopqrst';
@@ -13,6 +25,11 @@ test('three-second cadence requires the reviewed non-production capacity target'
     SAFEBUS_FANOUT_COALESCE_MS: '3000',
   };
   assert.throws(() => fanoutConfig(env, { projectRef: null }));
+  assert.throws(() => relayConfig(env, { projectRef }), /forbidden/);
+  const { SAFEBUS_FANOUT_DATABASE_URL, ...safe } = env;
+  assert.ok(SAFEBUS_FANOUT_DATABASE_URL);
+  assert.equal('connectionString' in relayConfig(safe, { projectRef }), false);
+  assert.throws(() => relayConfig({ ...safe, PGPASSWORD: 'fixture' }, { projectRef }), /forbidden/);
   assert.throws(() => fanoutConfig(env, { projectRef: 'deladookciebwvqojhkv' }));
   assert.throws(() => fanoutConfig(env, { projectRef: 'ckrkfylsyihwouvesypm' }));
   assert.equal(fanoutConfig(env, { projectRef }).coalesceMs, 3000);
@@ -127,4 +144,182 @@ test('saturation rejects reads before queueing and releases admission after fail
   await assert.rejects(first,/busy/);
   assert.ok(await db.authorize('topic',{}));
   assert.equal(db.health().pendingReads,0);
+});
+
+const busTopic = 'safebus:bus:' + 'a'.repeat(64);
+const adminTopic = 'safebus:admin:00000000-0000-0000-0000-000000000001';
+const signed = {
+  sub: 'viewer',
+  role: 'authenticated',
+  session_id: 'signed-session',
+  aal: 'aal1',
+  exp: 9999999999,
+};
+
+test('private gateway refuses arbitrary operations, forged, expired and cross-link sessions', async () => {
+  let reads = 0;
+  let time = 1000;
+  const db = {
+    health: () => ({ listening: true }),
+    authorize: async (topic, claims) => {
+      reads++;
+      assert.deepEqual(claims, signed);
+      return { scope: 'one' };
+    },
+  };
+  const options = {
+    db,
+    verify: async (token) => (token === 'signed' ? signed : null),
+    maxConnections: 1,
+    now: () => time,
+  };
+  const gateway = createTrackingGateway(options);
+  assert.equal(await gateway.request(['verify', { ...signed }]), null);
+  assert.equal(await gateway.request(['verify', 'invalid']), null);
+  const grant = await gateway.request(['verify', 'signed']);
+  assert.deepEqual(Object.keys(grant).sort(), ['exp', 'handle', 'sub']);
+  const other = createTrackingGateway(options);
+  await assert.rejects(other.request(['authorize', busTopic, grant.handle]));
+  for (const msg of [
+    ['query', 'select 1'],
+    ['snapshot', 'net.http_request_queue', grant.handle],
+    ['authorize', busTopic, signed],
+    ['authorize', adminTopic, grant.handle, signed],
+    ['snapshot', busTopic, grant.handle, [signed]],
+    ['snapshot', busTopic, null, Array(513).fill(grant.handle)],
+    ['snapshot', adminTopic + ':untrusted', grant.handle],
+    ['listen', 'net'],
+    ['verify', 'signed'],
+  ])
+    await assert.rejects(gateway.request(msg), /Invalid private/);
+  assert.equal(reads, 0);
+  assert.ok(await gateway.request(['authorize', busTopic, grant.handle]));
+  time = signed.exp * 1000;
+  await assert.rejects(gateway.request(['authorize', busTopic, grant.handle]));
+  assert.equal(reads, 1);
+  gateway.close();
+  await assert.rejects(gateway.request(['verify', 'signed']));
+});
+
+test('private transport binds verified sessions, forwards committed wakes and cuts off on lost listener', async (t) => {
+  const name = 'safebus-' + randomUUID();
+  const path =
+    process.platform === 'win32' ? '\\\\.\\pipe\\' + name : join(tmpdir(), name + '.sock');
+  const events = [];
+  let online = true;
+  const calls = [];
+  const db = {
+    health: () => ({ listening: online }),
+    authorize: async (topic, claims) => (claims.sub === 'viewer' ? { scope: 'one' } : null),
+    load: async (topic, claims) => ({ topic, owner: claims.sub, version: 1 }),
+    readAudience: async (topic, viewers, source) => {
+      calls.push([topic, viewers.map((v) => v.sub), source.sub]);
+      return { snapshot: { topic, version: 9 }, allowed: viewers.map((v) => v.sub === 'viewer') };
+    },
+    authorizedViewers: async (_, viewers) => viewers.map((v) => v.sub === 'viewer'),
+  };
+  const server = serveGateway({
+    db,
+    project: 'fixture',
+    verify: async (token) => (token === 'signed' ? signed : { ...signed, sub: 'other' }),
+    maxConnections: 5,
+  });
+  await server.listen(path);
+  const client = connectGateway({
+    path,
+    project:'fixture',
+    onTopic: (key) => events.push(['bus', key]),
+    onAccessChanged: (key) => {
+      events.push(['acl', key]);
+      http.accessChanged(key);
+    },
+    onAdmin: (key) => events.push(['admin', key]),
+    onDisconnect: () => {
+      events.push(['disconnect']);
+      http.listenerDisconnected();
+    },
+  });
+  const core = createFanoutCore({
+    coalesceMs: 0,
+    authorize: client.authorize,
+    load: client.load,
+    authorizedViewers: client.authorizedViewers,
+    readAudience: client.readAudience,
+    onDeliver: () => true,
+  });
+  const http = createFanoutServer({
+    core,
+    authorize: client.authorize,
+    verify: client.verify,
+    health: client.health,
+    releaseSession: client.releaseSession,
+  });
+  const { port } = await http.listen(0);
+  const stream = async (bearer) =>
+    fetch(`http://127.0.0.1:${port}/tracking/live?topics=${busTopic}`, {
+      headers: { Authorization: 'Bearer ' + bearer },
+      signal: AbortSignal.timeout(6000),
+    });
+  t.after(async () => {
+    await http.close();
+    core.close();
+    client.close();
+    await server.close();
+  });
+  assert.equal(client.health().listening, false);
+  client.start();
+  const until = async (condition) => {
+    for (let i = 0; i < 200; i++) {
+      if (condition()) return;
+      await delay(10);
+    }
+    assert.fail('listener state did not arrive');
+  };
+  await until(() => client.health().listening);
+  assert.equal((await stream('foreign')).status, 403);
+  const original = await stream('signed');
+  assert.equal(original.status, 200);
+  const a = await client.verify('signed');
+  const b = await client.verify('foreign');
+  assert.deepEqual(await client.authorize(busTopic, a), { scope: 'one' });
+  assert.equal(await client.authorize(busTopic, b), null);
+  assert.deepEqual((await client.readAudience(busTopic, [a, b, a], a)).allowed, [
+    true,
+    false,
+    true,
+  ]);
+  assert.deepEqual(calls, [[busTopic, ['viewer', 'other', 'viewer'], 'viewer']]);
+  assert.deepEqual(await client.authorizedViewers(busTopic, [b, a]), [false, true]);
+  const adminBatch = adminTopic + ':' + '1'.repeat(64);
+  assert.equal((await client.load(adminBatch, a)).topic, adminBatch);
+  server.notify('topic', busTopic);
+  server.notify('admin', '2'.repeat(64) + ':' + '3'.repeat(64));
+  server.notify('acl', 'recheck');
+  await until(() => events.length === 3);
+  assert.deepEqual(
+    events.map(([kind]) => kind),
+    ['bus', 'admin', 'acl'],
+  );
+  assert.match(await original.text(), /permissions_changed/);
+  const reopened = await stream('signed');
+  assert.equal(reopened.status, 200);
+  const replacement = await client.verify('signed');
+  client.releaseSession(a);
+  assert.deepEqual((await client.readAudience(busTopic, [a, b, replacement], a)).allowed, [
+    false,
+    false,
+    true,
+  ]);
+  await assert.rejects(client.authorize(busTopic, a));
+  online = false;
+  server.disconnect();
+  await until(() => events.some(([kind]) => kind === 'disconnect'));
+  assert.equal(client.health().listening, false);
+  assert.match(await reopened.text(), /tracking_unavailable/);
+  assert.equal((await stream('signed')).status, 503);
+  await assert.rejects(client.load(busTopic, b));
+  online = true;
+  await until(() => client.health().listening);
+  await assert.rejects(client.authorize(busTopic, b));
+  assert.ok(await client.verify('signed'));
 });

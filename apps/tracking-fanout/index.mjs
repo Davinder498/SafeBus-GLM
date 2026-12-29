@@ -1,23 +1,31 @@
-import { createAdminFeed } from './admin-feed.mjs';
-import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createClient } from '@supabase/supabase-js';
 import pg from 'pg';
-import { createFanoutCore } from '../../services/tracking-fanout/core.mjs';
 import { createSupabaseClaimsVerifier } from '../../services/tracking-ingestion/direct-batch.mjs';
-import { fanoutConfig, renewalSweepIntervalMs } from './config.mjs';
-import { fanoutDatabaseRoleAllowed } from './database-role.mjs';
+import { privatePath, serveGateway } from './private-link.mjs';
+import { fanoutConfig } from './config.mjs';
+import { gatewayDatabaseRoleAllowed } from './database-role.mjs';
 import { createFanoutDb } from './db.mjs';
-import { createFanoutServer } from './server.mjs';
 
 async function start() {
-  const config = fanoutConfig(process.env);
+  // Mount only in the gateway unit. Keep the DSN out of both environments
+  // and argv, and never forward it through the private protocol.
+  const directory = process.env.CREDENTIALS_DIRECTORY;
+  if (!directory?.startsWith('/') || process.env.SAFEBUS_FANOUT_DATABASE_URL)
+    throw Error('Private service credential required');
+  const dsn = (await readFile(directory + '/tracking-dsn', 'utf8')).trim();
+  const config = fanoutConfig({ ...process.env, SAFEBUS_FANOUT_DATABASE_URL: dsn });
+  const path = await privatePath(config.port, process.getuid?.());
   const caPath = process.env.SAFEBUS_FANOUT_DATABASE_CA;
   if (!caPath) throw new Error('Tracking database CA required');
   const ca = await readFile(caPath, 'utf8');
   if (!ca.includes('-----BEGIN CERTIFICATE-----')) throw new Error('Invalid tracking CA');
   const ssl = { ca, rejectUnauthorized: true };
   const pool = new pg.Pool({
+    options: '-c default_transaction_read_only=on -c search_path=pg_catalog',
+    async onConnect(client) {
+      if (!(await gatewayDatabaseRoleAllowed(client))) throw Error('Unexpected gateway role');
+    },
     connectionString: config.connectionString,
     ssl,
     max: config.poolSize,
@@ -41,8 +49,10 @@ async function start() {
         }),
     },
   });
+  let gateway;
+  let db;
   try {
-    if (!(await fanoutDatabaseRoleAllowed(pool))) {
+    if (!(await gatewayDatabaseRoleAllowed(pool))) {
       console.error('Fan-out database role failed the startup privilege check');
       throw new Error('Unexpected database role');
     }
@@ -50,63 +60,58 @@ async function start() {
       auth,
       issuer: `${config.url}/auth/v1`,
     });
-    const adminFeed = createAdminFeed({ load: (topic, claims) => db.load(topic, claims) });
-    const db = createFanoutDb({
+    db = createFanoutDb({
       pool,
       connectionString: config.connectionString,
       ssl,
-      onTopic: (topic) => core.markDirty(topic),
-      onAdmin: adminFeed.notify,
-      onAccessChanged: (key) => fanout.accessChanged(key),
-      onReconnect: () => core.reconcileAll(),
-      onDisconnect: () => fanout.listenerDisconnected(),
+      checkListener: gatewayDatabaseRoleAllowed,
+      onTopic: (topic) => gateway.notify('topic', topic),
+      onAdmin: (event) => gateway.notify('admin', event),
+      onAccessChanged: (key) => gateway.notify('acl', key),
+      onDisconnect: () => gateway.disconnect(),
     });
-    const core = createFanoutCore({
-      coalesceMs: config.coalesceMs,
-      revalidateMs: config.revalidateMs,
-      spreadRenewals: config.spreadRenewals,
-      authorize: db.authorize,
-      load: db.load,
-      authorizedViewers: db.authorizedViewers,
-      readAudience: db.readAudience,
-      onDeliver: () => true,
-    });
-    const fanout = createFanoutServer({
-      core,
-      adminFeed,
-      authorize: db.authorize,
+    gateway = serveGateway({
+      db,
       verify,
+      project: config.project,
       maxConnections: config.maxConnections,
-      health: db.health,
     });
+    // New grants, a changed provider baseline or a disabled login must stop
+    // existing sessions too. Do not wait for all pool sockets to be recycled.
+    await gateway.listen(path);
+    let checking = false;
+    const audit = setInterval(async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        if (!(await gatewayDatabaseRoleAllowed(pool))) throw Error('Privilege change');
+      } catch {
+        console.error('Tracking gateway privilege verification failed');
+        process.exit(1);
+      } finally {
+        checking = false;
+      }
+    }, 60000);
+    audit.unref();
     db.start();
-    const address = await fanout.listen(config.port);
-    // Renewal begins before the grant deadline, including at the minimum TTL.
-    const sweepInterval = renewalSweepIntervalMs(config.coalesceMs, config.revalidateMs);
-    const sweep = setInterval(() => void core.sweepExpired(), sweepInterval);
-    if (typeof sweep.unref === 'function') sweep.unref();
-    console.log(`Tracking fan-out listening on ${address.address}:${address.port}`);
     const stop = async () => {
       process.removeListener('SIGINT', stop);
       process.removeListener('SIGTERM', stop);
-      clearInterval(sweep);
-      try {
-        await fanout.close();
-      } finally {
-        core.close();
-        await db.close();
-        await pool.end();
-      }
+      clearInterval(audit);
+      await gateway.close();
+      await db.close();
+      await pool.end();
     };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
   } catch (error) {
+    await gateway?.close();
+    await db?.close();
     await pool.end();
     throw error;
   }
 }
-
 start().catch(() => {
-  console.error('Tracking fan-out startup failed');
+  console.error('Private tracking gateway startup failed');
   process.exitCode = 1;
 });

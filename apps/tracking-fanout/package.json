@@ -2,7 +2,7 @@
   "name": "@safebus/tracking-fanout",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node index.mjs" },
+  "scripts": { "start": "node relay.mjs", "gateway": "node index.mjs" },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",
     "pg": "^8.23.1"
