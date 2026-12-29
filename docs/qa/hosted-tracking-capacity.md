@@ -163,21 +163,31 @@ For 500,000 simultaneous guardian screens, use the reviewed TLS edge with
 public TLS server, ahead of the web origin. Keep the same upstream identities
 on every edge. Each loopback port must terminate at the corresponding private
 relay through a verified, encrypted tunnel or a local process. Keep listeners
-loopback-only. Disable URL logging and response buffering at every hop. Do not
+loopback-only. Budget both downstream and upstream file descriptors and
+source ports per destination on each edge; distribute sockets across edge hosts
+or distinct private source addresses rather than exhausting one ephemeral port range.
+Disable URL logging and response buffering at every hop. Do not
 route to an empty ring, publish a health route or point the SPA at itself.
 
 Use twelve processes, ports 8081 through 8092, each with
-`SAFEBUS_FANOUT_MAX_CONNECTIONS=50000` and `SAFEBUS_FANOUT_POOL_SIZE=2`.
+`SAFEBUS_FANOUT_MAX_CONNECTIONS=55000` and `SAFEBUS_FANOUT_POOL_SIZE=2`.
 This is an explicit deployment profile, not a change to the default admission
 limit. Allow at most 36 database connections (12 listeners + 24 reads), including
 during replacement: drain before replacing, no overlapping full deployments.
 The last read-only sample had 14 clients against 60, leaving only 10 slots
 after this reservation at that instant. Recheck other service peaks, provider
 reserves, client file descriptors and network capacity before activation.
-Eleven remaining relays have 550,000 nominal socket slots. Uneven topic
+Eleven remaining relays have 605,000 nominal socket slots. Uneven topic
 distribution, multi-bus subscriptions, reconnect overlap and slow readers can
 still exhaust individual relays. Hash the topics value, not the cursor or viewer;
 a multi-bus list shares work with that list, not necessarily each single-bus key.
+
+A local NGINX routing check used 10,000 distinct synthetic topic keys against
+loopback responders. With equal weights of 16 the busiest relay received 907
+topics normally and at most 1,017 with each of the 12 peers removed in turn.
+At 50 viewers per topic this maps to 50,850 assignments in the worst case.
+It exercised neither 500,000 sockets nor hosted authorization, GPS or devices.
+Require measured admission, latency and memory evidence before using the profile.
 
 At one fix per three seconds, 10,000 watched buses require about 3,333 combined
 reads/s under ideal affinity, **not** 3,333 permission decisions/s. At 50 distinct
