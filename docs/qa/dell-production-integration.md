@@ -138,6 +138,24 @@ signed in; all 52 accounts and the gateway login were disabled. The failure
 was in host startup, not measured tracking capacity. Do not reuse retired
 credentials or create another retained fixture without owner authorization.
 
+The second Dell attempt passed local startup and credential checks but stopped
+at the database-role stage. Supavisor logged a session-pool connection for the
+restricted role. Upstream issue #1272 documents loss of read-only startup
+options; the protected SQL-based probe used a different initialization path.
+Both runtime connection paths now use the same explicit, verified SQL session
+initialization as the protected probe. No provider grant or persistent role
+setting is changed.
+
+Before another fixture activation, dispatch the protected workflow in
+`probe` mode with `PROBE_DELL_QA`, the current reviewed SHA and an already
+retired QA UUID. This executes the shared session initializer and LISTEN
+statements against the actual reviewed database endpoint from GitHub, using
+only the existing protected release connection. It requires the gateway login
+already be disabled and no active Dell QA districts; it creates no database
+records, account, role, grant or credential artifact. It proves SQL session
+initialization and LISTEN, not the restricted gateway identity or Dell
+connectivity. The latter still require the separately authorized integration.
+
 ## Explicit opt-in settings
 
 - Writer entrypoint: `node apps/tracking-receiver/production-integration.mjs`.

@@ -4,7 +4,7 @@ import pg from 'pg';
 import { createSupabaseClaimsVerifier } from '../../services/tracking-ingestion/direct-batch.mjs';
 import { privatePath, serveGateway } from './private-link.mjs';
 import { fanoutConfig } from './config.mjs';
-import { gatewayDatabaseRoleAllowed } from './database-role.mjs';
+import { gatewayDatabaseRoleAllowed, initializeGatewayConnection, initializeGatewaySession } from './database-role.mjs';
 import { createFanoutDb } from './db.mjs';
 import { createSnapshotPilot } from './snapshot-pilot.mjs';
 import { createCentrifugoSessions, pilotEnabled, productionIntegrationEnabled } from './centrifugo-session.mjs';
@@ -40,7 +40,18 @@ async function start() {
   const pool = new pg.Pool({
     options: '-c default_transaction_read_only=on -c search_path=pg_catalog',
     async onConnect(client) {
-      if (!(await gatewayDatabaseRoleAllowed(client))) throw Error('Unexpected gateway role');
+      try {
+        if (!(await initializeGatewaySession(client))) throw Error('Unexpected gateway session settings');
+      } catch {
+        console.error('Gateway read-only session initialization failed');
+        throw Error('Unexpected gateway session settings');
+      }
+      try {
+        if (!(await gatewayDatabaseRoleAllowed(client))) throw Error('Unexpected gateway role');
+      } catch {
+        console.error('Gateway restricted role verification failed after session initialization');
+        throw Error('Unexpected gateway role');
+      }
     },
     connectionString: config.connectionString,
     ssl,
@@ -83,7 +94,7 @@ async function start() {
       pool,
       connectionString: config.connectionString,
       ssl,
-      checkListener: gatewayDatabaseRoleAllowed,
+      checkListener: initializeGatewayConnection,
       onTopic: (topic) => { if (!sessionOnly) gateway.notify('topic', topic); sessions?.markDirty(topic); },
       onAdmin: (event) => { if (!sessionOnly) gateway.notify('admin', event); },
       onAccessChanged: (key) => { if (!sessionOnly) gateway.notify('acl', key); sessions?.invalidate(key); },

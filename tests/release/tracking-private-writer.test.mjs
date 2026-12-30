@@ -220,3 +220,40 @@ test('scope loader reads an owner-only 0400 manifest and rejects shared, writabl
     await assert.rejects(loadIntegrationScope(directory));
   } finally {await rm(directory,{recursive:true,force:true});}
 });
+
+import { initializeGatewayConnection, initializeGatewaySession } from '../../apps/tracking-fanout/database-role.mjs';
+
+test('gateway initializes and verifies read-only settings after pooler connection before any role check',async()=>{
+  // Model Supavisor discarding read-only/timeout startup parameters.
+  const statements=[];
+  let readOnly=false,path='public',timeout=0;
+  const connection={query:async(sql)=>{
+    statements.push(sql);
+    if(sql==='set default_transaction_read_only=on')readOnly=true;
+    else if(sql==='set search_path=pg_catalog')path='pg_catalog';
+    else if(sql==='set statement_timeout=2200')timeout=2200;
+    else if(sql.includes('pg_catalog.pg_settings'))return {rows:[{allowed:readOnly&&path==='pg_catalog'&&timeout===2200}]};
+    else {
+      assert.ok(sql.includes('with fanout as'));
+      assert.equal(readOnly,true);
+      assert.equal(path,'pg_catalog');
+      return {rows:[{allowed:true}]};
+    }
+    return {rows:[]};
+  }};
+  assert.equal(await initializeGatewayConnection(connection),true);
+  assert.equal(statements.length,5);
+  assert.deepEqual(statements.slice(0,3),['set default_transaction_read_only=on','set search_path=pg_catalog','set statement_timeout=2200']);
+});
+test('gateway denies an unverified session before role or tracking queries',async()=>{
+  let n=0;
+  const lostSetting={query:async()=>({rows:++n===4?[{allowed:false}]:[]})};
+  assert.equal(await initializeGatewayConnection(lostSetting),false);
+  assert.equal(n,4);
+  const rejected={query:async()=>{throw Error('SET denied');}};
+  await assert.rejects(initializeGatewaySession(rejected),/SET denied/);
+  let m=0;
+  const deniedRole={query:async()=>({rows:++m===4?[{allowed:true}]:m===5?[{allowed:false}]:[]})};
+  assert.equal(await initializeGatewayConnection(deniedRole),false);
+  assert.equal(m,5);
+});

@@ -160,6 +160,8 @@ export function createFanoutDb({
     });
     try {
       await client.connect();
+      // The production callback initializes session safeguards via SQL and
+      // checks the role on every reconnect before subscribing.
       if (checkListener && !(await checkListener(client)))
         throw Error('Unexpected listener privileges');
       await client.query('listen safebus_tracking');

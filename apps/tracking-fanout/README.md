@@ -53,8 +53,11 @@ database connection, including through any local proxy. Restrict gateway egress
 to the approved project database and auth endpoints. Do not ship if network
 isolation is unavailable. Start safebus-gateway@P before safebus-relay@P.
 
-The gateway checks every new pool and listener connection and audits permissions
-every minute. The private exception pins the reviewed owner, extension version,
+The gateway sets and verifies read-only mode, catalog search path and the
+statement timeout via SQL after each new pool or listener connection, before
+checking role privileges and attempting tracking reads or LISTEN. Supavisor can
+drop startup options (see upstream issue #1272); the startup packet alone is
+not sufficient evidence. The gateway audits permissions every minute. The private exception pins the reviewed owner, extension version,
 membership, PUBLIC access, ten signatures, two tables and queue sequence. Other
 accessible functions or relations still fail startup. The direct database check
 still rejects the shared privileges. No provider grant is added or revoked.
