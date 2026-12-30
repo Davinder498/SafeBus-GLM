@@ -8,7 +8,7 @@ import { assertReviewedCheckout, verifiedDatabaseClient } from './lib/security-w
 import { createEnvironmentBinding, assertEnvironmentIdentity } from './lib/environment-identity.mjs';
 import { collectCheckRuns, verifyChecks } from './lib/engineering-artifact-release.mjs';
 import { encryptBackupStream, fileDigest, publicBackupKey } from './lib/security-backup.mjs';
-import { gatewayDatabaseRoleAllowed } from '../apps/tracking-fanout/database-role.mjs';
+import { initializeGatewayConnection, initializeGatewaySession, gatewaySessionAllowed } from '../apps/tracking-fanout/database-role.mjs';
 import { productionUrl, sha256 } from '../services/tracking-integration/scope.mjs';
 import { fixtureRun, assertUnusedRole, assertUnusedRun, createFixtureAccounts, seedFixture,
   retireFixture, newPassword, gatewayDsn, enableRole } from './lib/dell-integration-release.mjs';
@@ -18,19 +18,51 @@ const env=process.env, mode=process.argv[2], sha=env.SAFEBUS_RELEASE_SHA;
 const operation=env.SAFEBUS_DELL_OPERATION;
 let db, auth, run, stage='context', armed=false;
 try{
-  if(process.argv.length!==3||!['checks','prepare','activate','retire'].includes(mode)||
-    !['activate','retire'].includes(operation)||(mode!=='checks'&&mode!=='retire'&&operation!=='activate')||
-    (mode==='retire'&&operation!=='retire'&&env.SAFEBUS_DELL_FAILURE_RETIRE!=='1')||
+  if(process.argv.length!==3||!['checks','prepare','activate','retire','probe'].includes(mode)||
+    !['activate','retire','probe'].includes(operation)||
+    (mode!=='checks'&&mode!=='retire'&&mode!=='probe'&&operation!=='activate')||
+    (mode==='probe'&&operation!=='probe')||
+    (mode==='retire'&&operation!=='retire'&&!(operation==='activate'&&env.SAFEBUS_DELL_FAILURE_RETIRE==='1'))||
     env.GITHUB_WORKFLOW_REF!=='Davinder498/SafeBus-GLM/.github/workflows/release-dell-integration.yml@refs/heads/main'||
     env.GITHUB_REF!=='refs/heads/main'||env.GITHUB_EVENT_NAME!=='workflow_dispatch'||env.SAFEBUS_DEPLOY_ENV!=='production'||
     !/^[0-9a-f]{40}$/.test(sha??'')||sha!==env.GITHUB_SHA||!/^\d+$/.test(env.GITHUB_RUN_ID??'')||
-    env.SAFEBUS_DELL_CONFIRM!==(operation==='activate'?'ACTIVATE_DELL_QA':'RETIRE_DELL_QA'))throw Error('DELL_CONTEXT');
+    env.SAFEBUS_DELL_CONFIRM!==({activate:'ACTIVATE_DELL_QA',retire:'RETIRE_DELL_QA',probe:'PROBE_DELL_QA'}[operation]))throw Error('DELL_CONTEXT');
   run=fixtureRun(env.SAFEBUS_DELL_RUN_UUID);
   assertReviewedCheckout(sha);
   if(mode==='checks'){
     const gh=(path)=>JSON.parse(execFileSync('gh',['api',path],{encoding:'utf8',stdio:['ignore','pipe','pipe']}));
     if(gh('repos/Davinder498/SafeBus-GLM/git/ref/heads/main').object.sha!==sha)throw Error('DELL_MAIN_MOVED');
     verifyChecks(collectCheckRuns(page=>gh(`repos/Davinder498/SafeBus-GLM/commits/${sha}/check-runs?per_page=100&filter=latest&page=${page}`)),sha);
+  }else if(mode==='probe'){
+    // Protected, no-write session check only. Do not create an Auth user,
+    // tenant, trip, credential or temporary gateway login. The privileged
+    // connection stays inside the approved GitHub job, never on Dell.
+    stage='probe-target';
+    if(env.SUPABASE_URL!==productionUrl)throw Error('DELL_TARGET');
+    const binding=createEnvironmentBinding({environment:'production',databaseUrl:env.SAFEBUS_DATABASE_URL,supabaseUrl:env.SUPABASE_URL});
+    if(binding.projectRefHash!==sha256('ckrkfylsyihwouvesypm'))throw Error('DELL_TARGET');
+    db=verifiedDatabaseClient(env.SAFEBUS_DATABASE_URL,env.SAFEBUS_DATABASE_CA_CERT,'safebus-dell-qa-session-probe');
+    db.on('error',()=>{process.exitCode=1;});
+    await db.connect();
+    stage='probe-session';
+    if(!await initializeGatewaySession(db))throw Error('DELL_SESSION_SETTINGS');
+    await assertEnvironmentIdentity(db,binding);
+    await assertUnusedRole(db);
+    const {rows:[r]}=await db.query(`select
+      exists(select 1 from public.tenants where id=$1 and name=$2 and type='demo' and status='disabled') retired,
+      exists(select 1 from public.tenants where type='demo' and name like 'Internal QA - Dell integration %' and status='active') active`,
+      [run.tenantId,run.name]);
+    if(!r.retired||r.active)throw Error('DELL_RUN_NOT_RETIRED');
+    stage='probe-listener';
+    await db.query('listen safebus_tracking');
+    await db.query('listen safebus_admin_tracking');
+    await db.query('listen safebus_tracking_acl');
+    const {rows:[channels]}=await db.query("select count(*)::int as total from pg_catalog.pg_listening_channels() as c(channel) where channel in ('safebus_tracking','safebus_admin_tracking','safebus_tracking_acl')");
+    if(channels.total!==3)throw Error('DELL_LISTENER_CHANNELS');
+    await db.query('unlisten *');
+    if(!await gatewaySessionAllowed(db))throw Error('DELL_SESSION_SETTINGS');
+    await assertUnusedRole(db);
+    console.log('Read-only session and LISTEN probe: PASS. Gateway login remained disabled; no fixtures or credentials created.');
   }else{
     stage='target';
     if(env.SUPABASE_URL!==productionUrl||!env.SAFEBUS_DELL_SERVICE_ROLE_KEY||
@@ -83,8 +115,13 @@ try{
       const probe=verifiedDatabaseClient(dsn,env.SAFEBUS_DATABASE_CA_CERT,'safebus-dell-qa-gateway-probe');
       try{
         await probe.connect();
-        await probe.query("set default_transaction_read_only=on; set search_path=pg_catalog");
-        if(!await gatewayDatabaseRoleAllowed(probe))throw Error('DELL_GATEWAY_ROLE');
+        if(!await initializeGatewayConnection(probe))throw Error('DELL_GATEWAY_ROLE');
+        // Verify the same notification channels a private runtime listener
+        // will open. No notification payloads are read or logged here.
+        await probe.query('listen safebus_tracking');
+        await probe.query('listen safebus_admin_tracking');
+        await probe.query('listen safebus_tracking_acl');
+        await probe.query('unlisten *');
       }finally{await probe.end().catch(()=>{});}
       await fs.writeFile(directory+'/activation.json',JSON.stringify({version:1,sha,runId:run.runId,expiresAt,
         accounts:52,linkedGuardians:50,buses:1,gatewayVerified:true,recipientSha256:envelopeOut.recipientSha256})+'\n',{flag:'wx',mode:0o600});

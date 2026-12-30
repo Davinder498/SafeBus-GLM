@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import test from 'node:test';
 import {
   gatewayDatabaseRoleAllowed,
+  initializeGatewayConnection,
   fanoutDatabaseRoleAllowed,
 } from '../../apps/tracking-fanout/database-role.mjs';
 import { createHash } from 'node:crypto';
@@ -254,7 +255,7 @@ for (const unexpected of [false, true]) {
     `);
       await db.exec('set session authorization safebus_tracking_fanout');
       assert.equal(await gatewayDatabaseRoleAllowed(db), false, 'reject writable sessions');
-      await db.exec('set default_transaction_read_only=on');
+      assert.equal(await initializeGatewayConnection(db), !unexpected);
       assert.equal(await fanoutDatabaseRoleAllowed(db), !unexpected);
       assert.equal(await gatewayDatabaseRoleAllowed(db), !unexpected);
     },

@@ -11,6 +11,33 @@ export function gatewayDatabaseRoleAllowed(connection) {
   return roleAllowed(connection, true);
 }
 
+// The session pooler can silently drop startup options other than search_path.
+// Set safeguards with ordinary SQL after the authenticated TLS connection.
+// A check in a separate query verifies the settings took effect, not just
+// that SET returned successfully. No tracking SQL runs before this check.
+export async function initializeGatewaySession(connection) {
+  await connection.query('set default_transaction_read_only=on');
+  await connection.query('set search_path=pg_catalog');
+  await connection.query('set statement_timeout=2200');
+  return gatewaySessionAllowed(connection);
+}
+
+export async function gatewaySessionAllowed(connection) {
+  const { rows } = await connection.query(`
+    select pg_catalog.current_setting('default_transaction_read_only')='on'
+      and pg_catalog.current_setting('transaction_read_only')='on'
+      and pg_catalog.current_setting('search_path')='pg_catalog'
+      and exists(select from pg_catalog.pg_settings where name='statement_timeout'
+        and setting='2200' and unit='ms') as allowed
+  `);
+  return rows[0]?.allowed === true;
+}
+
+export async function initializeGatewayConnection(connection) {
+  if (!(await initializeGatewaySession(connection))) return false;
+  return gatewayDatabaseRoleAllowed(connection);
+}
+
 async function roleAllowed(connection, isolated) {
   const { rows } = await connection.query(
     `
