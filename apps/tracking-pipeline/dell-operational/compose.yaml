@@ -10,20 +10,23 @@ services:
       interval: 2s
       timeout: 2s
       retries: 20
-    networks: [tracking]
+    networks:
+      tracking:
+        ipv4_address: 172.30.253.3
     mem_limit: 256m
     restart: unless-stopped
   centrifugo:
     image: centrifugo/centrifugo:v6.10.6
     entrypoint: ["centrifugo"]
     command: ["-c","/qa/centrifugo.json"]
-    ports: ["127.0.0.1:18000:8000"]
     volumes:
       - "${TRACKING_RUNTIME:?private runtime}/centrifugo.json:/qa/centrifugo.json:ro"
     depends_on:
       valkey:
         condition: service_healthy
-    networks: [tracking]
+    networks:
+      tracking:
+        ipv4_address: 172.30.253.2
     mem_limit: 256m
     restart: unless-stopped
   snapshot-pilot:
@@ -46,7 +49,12 @@ services:
     security_opt: ["no-new-privileges:true"]
     mem_limit: 256m
     restart: unless-stopped
-    networks: [tracking]
+    networks:
+      tracking:
+        ipv4_address: 172.30.253.4
 networks:
   tracking:
     internal: true
+    ipam:
+      config:
+        - subnet: 172.30.253.0/28

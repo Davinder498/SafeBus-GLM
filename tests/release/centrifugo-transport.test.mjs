@@ -140,8 +140,8 @@ test('Dell edge forwards only the fixed authenticated relay and token-only strea
     assert.equal(connected.status,200);
     await connected.text();
     assert.deepEqual(calls.map(c=>c.url),[
-      'http://127.0.0.1:8092/healthz','http://127.0.0.1:18000/health',
-      'http://127.0.0.1:8092/tracking/centrifugo/session','http://127.0.0.1:18000/connection/uni_http_stream']);
+      'http://127.0.0.1:8092/healthz','http://172.30.253.2:8000/health',
+      'http://127.0.0.1:8092/tracking/centrifugo/session','http://172.30.253.2:8000/connection/uni_http_stream']);
     assert.deepEqual(calls[2].headers,{Authorization:'Bearer jwt.fake.signature','Content-Type':'application/json'});
     assert.deepEqual(calls[3].headers,{'Content-Type':'application/json'});
     assert.deepEqual(JSON.parse(calls[3].body),{token});

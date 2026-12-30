@@ -8,7 +8,9 @@ import { pathToFileURL } from 'node:url';
 
 const origins = new Set(['https://safebus.kids', 'https://localhost']);
 const relay = 'http://127.0.0.1:8092';
-const broker = 'http://127.0.0.1:18000';
+// Docker's internal-only networks do not publish ports. Use the same
+// host-to-private-bridge route already used on Dell, with a stable private IP.
+const broker = 'http://172.30.253.2:8000';
 const routes = new Map([
   ['/tracking/live', { method: 'GET', upstream: relay + '/tracking/live', bearer: true }],
   ['/tracking/centrifugo/session', { method: 'POST', upstream: relay + '/tracking/centrifugo/session', bearer: true }],

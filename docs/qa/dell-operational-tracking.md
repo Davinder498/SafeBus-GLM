@@ -25,8 +25,9 @@ deployment, **not** commercial capacity qualification.
   grant remains a sensitivity of the gateway. No QA fixture is created.
 - The edge is loopback-only (8093), with fixed routes, explicit origins and
   no forwarding of browser cookies, Supabase bearer tokens to Centrifugo, or
-  administrative requests. Broker HTTP is loopback-only; Valkey and the Go
-  socket are private. Do not expose 8092, 8093 or 18000 on a router/firewall.
+  administrative requests. Broker HTTP uses a dedicated internal-only Docker subnet; Valkey and the Go
+  socket are private. The edge is restricted to the broker's private IP and
+  loopback. No Docker ports are published. Do not expose 8092 or 8093 on a router/firewall.
   Use separate approved HTTPS ingress to the loopback edge at
   `https://tracking.safebus.kids`. Keep Netlify web hosting and mail unchanged.
   A DNS provider or nameserver change requires owner approval. Never serve
