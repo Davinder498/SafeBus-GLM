@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 
 export const productionUrl = 'https://ckrkfylsyihwouvesypm.supabase.co';
@@ -23,15 +23,34 @@ export function parseIntegrationScope(value, now = Date.now()) {
       value.expiresAt * 1000 > now + 60 * 60 * 1000) throw Error('Invalid integration scope');
   return Object.freeze({...value, guardianIds:Object.freeze([...value.guardianIds])});
 }
+// systemd may grant its service UID read access through an ACL; stat then
+// reports 0440 (the group bits include the ACL mask), even with a root-owned
+// file. Only accept that representation in a private system credential
+// directory. Do not make the original credential or an arbitrary shared file
+// group-readable, and never accept a writable or world-accessible credential.
+export function safeScopeCredential(stat, directory, directoryStat, uid) {
+  if (!stat.isFile() || stat.size > 8192 ||
+      (stat.uid !== 0 && stat.uid !== uid)) return false;
+  const mode = stat.mode & 0o7777;
+  if (mode === 0o400) return true;
+  return mode === 0o440 && stat.uid === 0 &&
+    /^\/run\/credentials\/[a-zA-Z0-9_.@-]+\.service$/.test(directory) &&
+    directoryStat?.isDirectory() &&
+    (directoryStat.uid === 0 || directoryStat.uid === uid) &&
+    !(directoryStat.mode & 0o027);
+}
+
 // The gateway and writer receive separate copies from the protected release.
-// Reject symlinks, shared/writable files and oversized/untrusted manifests.
+// Reject symlinks, unsafe credentials and oversized/untrusted manifests.
 export async function loadIntegrationScope(directory) {
   if (typeof directory !== 'string' || !directory.startsWith('/')) throw Error('Private scope required');
+  const directoryStat = await lstat(directory);
+  if (!directoryStat.isDirectory()) throw Error('Unsafe integration scope');
   const file = await open(directory+'/production-integration-scope.json',constants.O_RDONLY|constants.O_NOFOLLOW);
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.size > 8192 || (stat.mode & 0o277) ||
-        (stat.uid !== 0 && stat.uid !== process.getuid?.())) throw Error('Unsafe integration scope');
+    if (!safeScopeCredential(stat,directory,directoryStat,process.getuid?.()))
+      throw Error('Unsafe integration scope');
     return parseIntegrationScope(JSON.parse(await file.readFile('utf8')));
   } finally { await file.close(); }
 }
