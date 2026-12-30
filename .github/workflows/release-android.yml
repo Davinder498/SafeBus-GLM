@@ -6,6 +6,11 @@ on:
       git_ref:
         description: Full 40-character reviewed commit SHA
         required: true
+      tracking_delivery:
+        description: Production live tracking transport (enable Dell only after protected host activation)
+        type: choice
+        options: [existing, reviewed-dell]
+        default: existing
       version_code:
         description: Monotonically increasing Play version code (first release is 1)
         required: true
@@ -95,7 +100,12 @@ jobs:
           printf '%s' "$FIREBASE_GOOGLE_SERVICES_BASE64" | base64 --decode > apps/mobile/android/app/google-services.json
           chmod 600 apps/mobile/android/app/google-services.json
           node -e "const c=require('./apps/mobile/android/app/google-services.json');const ok=c.project_info?.project_id&&c.client?.some(x=>x.client_info?.android_client_info?.package_name==='com.safebusalberta.app');if(!ok)process.exit(1)"
-      - run: pnpm --filter @safebus/mobile build
+      - name: Build mobile application with reviewed tracking transport
+        env:
+          SAFEBUS_LIVE_DELIVERY: ${{ inputs.tracking_delivery }}
+        run: |
+          if [[ "$SAFEBUS_LIVE_DELIVERY" == 'reviewed-dell' ]]; then node scripts/verify-dell-tracking-edge.mjs; fi
+          pnpm --filter @safebus/mobile build
       - run: pnpm --filter @safebus/mobile cap:sync
       - name: Test and build signed application bundle
         working-directory: apps/mobile/android

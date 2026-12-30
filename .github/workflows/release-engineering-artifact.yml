@@ -8,6 +8,11 @@ on:
       confirmation:
         description: RELEASE_REVIEWED_ENGINEERING_FIX (prelaunch maintenance, not commercial signoff)
         required: true
+      tracking_delivery:
+        description: Production live tracking transport (enable Dell only after protected host activation)
+        type: choice
+        options: [existing, reviewed-dell]
+        default: existing
       activate_operations:
         description: Enable reviewed retention and application alerts after encrypted recovery
         type: boolean
@@ -74,7 +79,9 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          SAFEBUS_LIVE_DELIVERY: ${{ inputs.tracking_delivery }}
         run: |
+          if [[ "$SAFEBUS_LIVE_DELIVERY" == 'reviewed-dell' ]]; then node scripts/verify-dell-tracking-edge.mjs; fi
           node --input-type=module -e "import { verifyPublicFrontendConfiguration } from './scripts/lib/public-build-environment.mjs'; await verifyPublicFrontendConfiguration(process.env); console.log('Public project and client key verified without signing in.');"
           pnpm --filter @safebus/web build
           git diff --exit-code

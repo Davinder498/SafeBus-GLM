@@ -7,7 +7,7 @@ import { fanoutConfig } from './config.mjs';
 import { gatewayDatabaseRoleAllowed, initializeGatewayConnection, initializeGatewaySession } from './database-role.mjs';
 import { createFanoutDb } from './db.mjs';
 import { createSnapshotPilot } from './snapshot-pilot.mjs';
-import { createCentrifugoSessions, pilotEnabled, productionIntegrationEnabled } from './centrifugo-session.mjs';
+import { createCentrifugoSessions, centrifugoEnabled, productionDeliveryEnabled, productionIntegrationEnabled } from './centrifugo-session.mjs';
 import { loadIntegrationScope } from '../../services/tracking-integration/scope.mjs';
 import { createCentrifugoPublisher } from './centrifugo-publisher.mjs';
 
@@ -25,7 +25,19 @@ async function start() {
   const sessionOnly = productionIntegrationEnabled(process.env);
   startupStage = 'scope';
   const integrationScope = sessionOnly ? await loadIntegrationScope(directory) : undefined;
-  const centEnabled = pilotEnabled(process.env);
+  const operational = productionDeliveryEnabled(process.env);
+  const centEnabled = centrifugoEnabled(process.env);
+  let deliveryExpiresAt = integrationScope?.expiresAt;
+  if (operational) {
+    // The protected release provisions a bounded login lease. Never extend it
+    // on restart. Stop existing traffic at the absolute expiry too.
+    const raw = (await readFile(directory + '/tracking-expiry', 'utf8')).trim();
+    if (!/^\d{10}$/.test(raw)) throw Error('Invalid delivery lease');
+    deliveryExpiresAt = Number(raw);
+    const remaining = deliveryExpiresAt * 1000 - Date.now();
+    if (remaining <= 0 || remaining > 30 * 86400000)
+      throw Error('Expired or excessive delivery lease');
+  }
   startupStage = 'signing-key';
   const signingKey = centEnabled ? (await readFile(directory+'/centrifugo-signing-key','utf8')).trim() : null;
   startupStage = 'socket-directory';
@@ -135,8 +147,18 @@ async function start() {
     audit.unref();
     startupStage = 'database-listener';
     db.start();
-    const expiry = integrationScope ? setTimeout(() => void stop(),Math.max(0,integrationScope.expiresAt*1000-Date.now())) : undefined;
-    expiry?.unref();
+    // Preserve exact cutoff while respecting Node's maximum timeout.
+    let expiry;
+    function scheduleExpiry() {
+      if (!deliveryExpiresAt) return;
+      const remaining = deliveryExpiresAt * 1000 - Date.now();
+      expiry = setTimeout(() => {
+        if (Date.now() >= deliveryExpiresAt * 1000) void stop();
+        else scheduleExpiry();
+      }, Math.max(0, Math.min(remaining, 86400000)));
+      expiry.unref?.();
+    }
+    scheduleExpiry();
     const stop = async () => {
       process.removeListener('SIGINT', stop);
       process.removeListener('SIGTERM', stop);

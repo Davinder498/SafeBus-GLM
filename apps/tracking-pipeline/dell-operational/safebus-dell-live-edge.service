@@ -1,0 +1,36 @@
+[Unit]
+Description=SafeBus HTTPS ingress loopback origin
+Requires=safebus-dell-live-relay.service
+After=safebus-dell-live-relay.service
+PartOf=safebus-dell-live.target
+
+[Service]
+User=safebus-live-edge
+Group=safebus-live-code
+RestrictAddressFamilies=AF_INET
+IPAddressAllow=127.0.0.1/32
+SocketBindAllow=ipv4:tcp:8093
+InaccessiblePaths=-/etc/safebus-dell-live -/run/credentials -/run/postgresql -/var/run/postgresql
+ExecStart=/usr/local/bin/node /opt/safebus-dell-live/apps/tracking-pipeline/dell-operational/edge.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LimitCORE=0
+LimitNOFILE=8192
+CapabilityBoundingSet=
+UMask=0007
+MemoryMax=512M
+TasksMax=128
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+IPAddressDeny=any
+SocketBindDeny=any

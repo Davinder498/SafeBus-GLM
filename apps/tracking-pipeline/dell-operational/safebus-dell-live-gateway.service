@@ -1,0 +1,43 @@
+[Unit]
+Description=SafeBus private Supabase tracking gateway
+Requires=safebus-dell-live-broker.service
+After=safebus-dell-live-broker.service network-online.target
+PartOf=safebus-dell-live.target
+
+[Service]
+User=safebus-live-gateway
+Group=safebus-live-link
+SupplementaryGroups=safebus-live-code safebus-qa-broker
+RuntimeDirectory=safebus-tracking-8092
+RuntimeDirectoryMode=0750
+EnvironmentFile=/etc/safebus-dell-live/tracking.env
+EnvironmentFile=/etc/safebus-dell-live/gateway.env
+Environment=SAFEBUS_FANOUT_DATABASE_CA=/run/credentials/safebus-dell-live-gateway.service/database-ca.pem
+LoadCredential=tracking-dsn:/etc/safebus-dell-live/credentials/tracking-dsn
+LoadCredential=tracking-expiry:/etc/safebus-dell-live/credentials/tracking-expiry
+LoadCredential=database-ca.pem:/etc/safebus-dell-live/credentials/database-ca.pem
+LoadCredential=centrifugo-signing-key:/etc/safebus-dell-live/broker/signing-key
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ExecStart=/usr/local/bin/node /opt/safebus-dell-live/apps/tracking-fanout/index.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LimitCORE=0
+LimitNOFILE=8192
+CapabilityBoundingSet=
+UMask=0007
+MemoryMax=512M
+TasksMax=128
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+IPAddressDeny=any
+SocketBindDeny=any

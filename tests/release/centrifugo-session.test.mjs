@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createCentrifugoSessions,pilotEnabled} from '../../apps/tracking-fanout/centrifugo-session.mjs';
+import {createCentrifugoSessions,pilotEnabled,centrifugoEnabled,productionDeliveryEnabled} from '../../apps/tracking-fanout/centrifugo-session.mjs';
 const topic='safebus:bus:'+'a'.repeat(64), other='safebus:bus:'+'b'.repeat(64);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const key=value=>createHash('sha256').update(value).digest('hex');
@@ -75,4 +75,14 @@ test('explicit production integration permits only the scoped tenant, bus and gu
   assert.equal(sessions.stats().sessions,0);assert.equal(await sessions.issue(id(4),[topic]),null);
   gateway.close();
  }finally{sessions.close()}
+});
+
+test('reviewed Dell production delivery is distinct from all temporary pilots',()=>{
+ const env={SAFEBUS_FANOUT_TARGET:'production',SAFEBUS_FANOUT_CENTRIFUGO_DELIVERY:'reviewed-dell'};
+ assert.equal(productionDeliveryEnabled(env),true);
+ assert.equal(centrifugoEnabled(env),true);
+ assert.equal(centrifugoEnabled({SAFEBUS_FANOUT_TARGET:'production'}),false);
+ assert.throws(()=>centrifugoEnabled({...env,SAFEBUS_FANOUT_TARGET:'recovery'}));
+ assert.throws(()=>centrifugoEnabled({...env,SAFEBUS_FANOUT_CENTRIFUGO_PILOT:'production-integration'}));
+ assert.throws(()=>centrifugoEnabled({...env,SAFEBUS_FANOUT_CENTRIFUGO_DELIVERY:'1'}));
 });

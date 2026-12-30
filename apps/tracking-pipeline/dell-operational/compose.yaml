@@ -1,0 +1,52 @@
+# Dedicated operational broker; no public ports or cloud credentials.
+services:
+  valkey:
+    image: valkey/valkey:8.1.13-alpine
+    command: ["valkey-server","/qa/valkey.conf"]
+    volumes:
+      - "${TRACKING_RUNTIME:?private runtime}/valkey.conf:/qa/valkey.conf:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(awk '/^requirepass / {print $$2}' /qa/valkey.conf) valkey-cli ping | grep -qx PONG"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    networks: [tracking]
+    mem_limit: 256m
+    restart: unless-stopped
+  centrifugo:
+    image: centrifugo/centrifugo:v6.10.6
+    entrypoint: ["centrifugo"]
+    command: ["-c","/qa/centrifugo.json"]
+    ports: ["127.0.0.1:18000:8000"]
+    volumes:
+      - "${TRACKING_RUNTIME:?private runtime}/centrifugo.json:/qa/centrifugo.json:ro"
+    depends_on:
+      valkey:
+        condition: service_healthy
+    networks: [tracking]
+    mem_limit: 256m
+    restart: unless-stopped
+  snapshot-pilot:
+    build:
+      context: ..
+      target: broker
+    user: "10001:10001"
+    environment:
+      SAFEBUS_PIPELINE_MODE: isolated-pilot
+    volumes:
+      - "${TRACKING_RUNTIME:?private runtime}/pipeline.json:/run/secrets/pipeline.json:ro"
+      - "/run/safebus-pipeline:/run/safebus-pipeline"
+    depends_on:
+      valkey:
+        condition: service_healthy
+      centrifugo:
+        condition: service_started
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    restart: unless-stopped
+    networks: [tracking]
+networks:
+  tracking:
+    internal: true

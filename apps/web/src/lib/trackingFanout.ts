@@ -10,17 +10,19 @@ declare const __SAFEBUS_CENTRIFUGO_PILOT__: boolean;
 declare const __SAFEBUS_LIVE_ORIGIN__: string;
 const liveOrigin = typeof __SAFEBUS_LIVE_ORIGIN__ === 'string' ? __SAFEBUS_LIVE_ORIGIN__ : '';
 const appOrigin = typeof window === 'undefined' ? '' : window.location.origin;
+const dellDelivery = liveOrigin === 'https://tracking.safebus.kids' &&
+  (appOrigin === 'https://safebus.kids' || appOrigin === 'https://localhost');
 export const TRACKING_FANOUT_ENABLED = Boolean(
-  (liveOrigin && (appOrigin === liveOrigin || appOrigin === 'https://localhost')) ||
+  dellDelivery || (liveOrigin === 'https://safebus.kids' && (appOrigin === liveOrigin || appOrigin === 'https://localhost')) ||
   (typeof __SAFEBUS_CAPACITY_FANOUT_ORIGINS__ !== 'undefined' &&
     __SAFEBUS_CAPACITY_FANOUT_ORIGINS__.includes(appOrigin)),
 );
-const CENTRIFUGO_PILOT_ENABLED =
+const CENTRIFUGO_PILOT_ENABLED = dellDelivery || (
   typeof __SAFEBUS_CENTRIFUGO_PILOT__ !== 'undefined' &&
   __SAFEBUS_CENTRIFUGO_PILOT__ === true &&
   typeof __SAFEBUS_CAPACITY_FANOUT_ORIGINS__ !== 'undefined' &&
   __SAFEBUS_CAPACITY_FANOUT_ORIGINS__.includes(appOrigin) &&
-  !liveOrigin;
+  !liveOrigin);
 const BUS_TOPIC = /^safebus:bus:[a-f0-9]{64}$/;
 export const TRACKING_FANOUT_PATH = (liveOrigin || '') + '/tracking/live';
 /** Matches the existing administrative and guardian two-minute GPS boundary. */
@@ -318,8 +320,10 @@ export interface FanoutStreamOptions {
   random?: () => number;
 }
 
-const CENT_SESSION_PATH = '/tracking/centrifugo/session';
-const CENT_STREAM_PATH = '/tracking/centrifugo/stream';
+// The hosted-capacity rehearsal stays same-origin; only reviewed real app
+// builds use the dedicated first-party Dell HTTPS edge.
+const CENT_SESSION_PATH = (dellDelivery ? liveOrigin : '') + '/tracking/centrifugo/session';
+const CENT_STREAM_PATH = (dellDelivery ? liveOrigin : '') + '/tracking/centrifugo/stream';
 const streamFrameLimit = 128_000;
 
 type PilotGrant = {
@@ -355,7 +359,7 @@ class PilotDenied extends Error {}
 class PilotRevoked extends Error {}
 
 // Each connection receives a dedicated tracking token. The Supabase bearer
-// is sent only to the existing same-origin, authorized session endpoint.
+// is sent only to the fixed, authorized session endpoint, never the broker.
 async function readPilotGrant(
   options: FanoutStreamOptions, topic: string, signal: AbortSignal,
 ): Promise<PilotGrant> {

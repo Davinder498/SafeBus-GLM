@@ -1,0 +1,39 @@
+[Unit]
+Description=SafeBus credential-free live relay
+Requires=safebus-dell-live-gateway.service
+After=safebus-dell-live-gateway.service
+PartOf=safebus-dell-live.target
+
+[Service]
+User=safebus-live-relay
+Group=safebus-live-link
+SupplementaryGroups=safebus-live-code
+EnvironmentFile=/etc/safebus-dell-live/tracking.env
+EnvironmentFile=/etc/safebus-dell-live/relay.env
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressAllow=127.0.0.1/32
+SocketBindAllow=ipv4:tcp:8092
+InaccessiblePaths=-/etc/safebus-dell-live -/run/credentials -/run/postgresql -/var/run/postgresql
+ExecStart=/usr/local/bin/node /opt/safebus-dell-live/apps/tracking-fanout/relay.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LimitCORE=0
+LimitNOFILE=8192
+CapabilityBoundingSet=
+UMask=0007
+MemoryMax=512M
+TasksMax=128
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+IPAddressDeny=any
+SocketBindDeny=any
