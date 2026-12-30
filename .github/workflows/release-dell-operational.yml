@@ -1,0 +1,111 @@
+name: Activate or retire Dell live tracking
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: Exact reviewed current main SHA
+        required: true
+        type: string
+      mode:
+        description: Provision or retire the real gateway login (no fixtures)
+        required: true
+        type: choice
+        options: [activate, retire]
+      expiry:
+        description: Exact lease expiry Unix seconds (required for retire only)
+        required: false
+        type: string
+      confirmation:
+        description: ACTIVATE_DELL_LIVE or RETIRE_DELL_LIVE
+        required: true
+        type: string
+permissions:
+  contents: read
+  checks: read
+  actions: read
+concurrency:
+  group: production-release
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main' && ((inputs.mode == 'activate' && inputs.confirmation == 'ACTIVATE_DELL_LIVE') || (inputs.mode == 'retire' && inputs.confirmation == 'RETIRE_DELL_LIVE'))
+    uses: ./.github/workflows/validate-security-install.yml
+    with:
+      git_ref: ${{ inputs.git_ref }}
+  release:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: production
+    env:
+      SAFEBUS_RELEASE_SHA: ${{ inputs.git_ref }}
+      SAFEBUS_DEPLOY_ENV: production
+      SAFEBUS_DELL_OPERATION: ${{ inputs.mode }}
+      SAFEBUS_DELL_CONFIRM: ${{ inputs.confirmation }}
+      SAFEBUS_DELL_EXPIRY: ${{ inputs.expiry }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.git_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify reviewed current main and required checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-dell-operational.mjs checks
+      - name: Prepare encrypted recovery evidence before writes
+        if: inputs.mode == 'activate'
+        env:
+          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
+          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
+          SAFEBUS_BACKUP_PUBLIC_KEY: ${{ vars.SAFEBUS_BACKUP_PUBLIC_KEY }}
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          SAFEBUS_DELL_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+          SAFEBUS_DELL_INTEGRATION_PUBLIC_KEY: ${{ vars.SAFEBUS_DELL_INTEGRATION_PUBLIC_KEY }}
+        run: node scripts/release-dell-operational.mjs prepare
+      - name: Retain encrypted recovery before enabling login
+        if: inputs.mode == 'activate'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dell-live-recovery-${{ github.run_id }}
+          path: .safebus-release/dell-operational/recovery*
+          retention-days: 7
+          if-no-files-found: error
+          include-hidden-files: true
+      - name: Enable existing restricted gateway login
+        id: activate
+        if: inputs.mode == 'activate'
+        env:
+          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
+          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          SAFEBUS_DELL_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+          SAFEBUS_DELL_INTEGRATION_PUBLIC_KEY: ${{ vars.SAFEBUS_DELL_INTEGRATION_PUBLIC_KEY }}
+        run: node scripts/release-dell-operational.mjs activate
+      - name: Deliver ciphertext only to Dell key holder
+        if: inputs.mode == 'activate'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dell-live-credentials-${{ github.run_id }}
+          path: |
+            .safebus-release/dell-operational/dell.enc
+            .safebus-release/dell-operational/dell.envelope.json
+            .safebus-release/dell-operational/activation.json
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: true
+      - name: Retire exact private gateway login
+        if: inputs.mode == 'retire' || (inputs.mode == 'activate' && failure() && steps.activate.outcome != 'skipped' && steps.activate.outcome != '')
+        env:
+          SAFEBUS_DELL_FAILURE_RETIRE: '1'
+          SAFEBUS_DATABASE_URL: ${{ secrets.SAFEBUS_DATABASE_URL }}
+          SAFEBUS_DATABASE_CA_CERT: ${{ vars.SAFEBUS_DATABASE_CA_CERT }}
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          SAFEBUS_DELL_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+        run: node scripts/release-dell-operational.mjs retire

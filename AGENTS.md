@@ -54,6 +54,11 @@ Consult official technical documentation when needed.
   The owner approves retaining the marked QA district disabled after the
   integration, with test accounts and tracking credentials retired through
   protected procedures and ordinary retention rules unchanged.
+  The owner subsequently authorizes actual initial deployment on Dell and the
+  existing production Supabase without further QA fixtures, via the [protected
+  operational rollout](docs/qa/dell-operational-tracking.md). Do not treat this
+  as commercial capacity qualification or authority to change DNS, grants,
+  or spending without applicable approval.
 
 ## Security and customer experience
 

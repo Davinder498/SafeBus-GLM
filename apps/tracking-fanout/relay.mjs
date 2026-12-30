@@ -3,7 +3,7 @@ import { createFanoutCore } from '../../services/tracking-fanout/core.mjs';
 import { relayConfig, renewalSweepIntervalMs } from './config.mjs';
 import { connectGateway, privatePath } from './private-link.mjs';
 import { createFanoutServer } from './server.mjs';
-import { pilotEnabled, productionIntegrationEnabled } from './centrifugo-session.mjs';
+import { centrifugoEnabled, productionIntegrationEnabled } from './centrifugo-session.mjs';
 
 async function start() {
   const config = relayConfig(process.env);
@@ -39,7 +39,7 @@ async function start() {
     maxConnections: config.maxConnections,
     health: gateway.health,
     sessionOnly: productionIntegrationEnabled(process.env),
-    issueCentrifugoSession: pilotEnabled(process.env) ? gateway.issueCentrifugoSession : undefined,
+    issueCentrifugoSession: centrifugoEnabled(process.env) ? gateway.issueCentrifugoSession : undefined,
   });
   await fanout.listen(config.port);
   gateway.start();

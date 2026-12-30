@@ -22,6 +22,20 @@ export function pilotEnabled(env) {
   return true;
 }
 
+// Operational delivery is separately opted in, never inferred from the QA
+// pilot or a URL. The private gateway still verifies every viewer and audience.
+export function productionDeliveryEnabled(env) {
+  if (env.SAFEBUS_FANOUT_CENTRIFUGO_DELIVERY === undefined) return false;
+  if (env.SAFEBUS_FANOUT_CENTRIFUGO_DELIVERY !== 'reviewed-dell' ||
+      env.SAFEBUS_FANOUT_TARGET !== 'production' ||
+      env.SAFEBUS_FANOUT_CENTRIFUGO_PILOT !== undefined)
+    throw Error('Invalid reviewed Dell delivery configuration');
+  return true;
+}
+export function centrifugoEnabled(env) {
+  return productionDeliveryEnabled(env) || pilotEnabled(env);
+}
+
 // One coordinator per isolated shard. A channel is an unguessable generation
 // of a bus, NEVER an authorization grant. Every publication rechecks the whole
 // current audience. If membership becomes unsafe, retire the generation,

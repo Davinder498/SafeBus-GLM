@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createDellEdge } from '../../apps/tracking-pipeline/dell-operational/edge.mjs';
+import { once } from 'node:events';
 import { runCentrifugoTracking, runTrackingFanout } from '../../apps/web/src/lib/trackingFanout.ts';
 
 const topic = 'safebus:bus:' + 'a'.repeat(64);
@@ -100,4 +102,51 @@ test('standard builds retain existing SSE delivery', {timeout:3000}, async () =>
   });
   await runTrackingFanout(f.options);
   assert.deepEqual(f.fallbacks,['unauthorized']);
+});
+
+test('Dell edge forwards only the fixed authenticated relay and token-only stream routes', {timeout:5000}, async () => {
+  const calls=[];
+  const server=createDellEdge({request:async (url,init)=>{
+    calls.push({url,method:init.method,headers:init.headers,body:init.body});
+    if(url.endsWith('/healthz'))return Response.json({listening:true,private:'not public'});
+    if(url.endsWith('/health'))return new Response('ok');
+    if(url.endsWith('/session'))return reply(1);
+    if(url.endsWith('/uni_http_stream'))return new Response(bytes([connect,pub(2)]),{headers:{'Content-Type':'application/json'}});
+    return new Response('data: {}\n\n',{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const base='http://127.0.0.1:'+server.address().port;
+  try{
+    const health=await fetch(base+'/tracking/healthz');
+    assert.deepEqual(await health.json(),{ready:true});
+    assert.equal((await fetch(base+'/tracking/live')).status,401);
+    assert.equal((await fetch(base+'/api',{method:'POST'})).status,404);
+    const denied=await fetch(base+'/tracking/centrifugo/session',{method:'POST',
+      headers:{Origin:'https://unrelated.example',Authorization:'Bearer jwt.fake.signature','Content-Type':'application/json'},
+      body:JSON.stringify({topics:[topic]})});
+    assert.equal(denied.status,403);
+    const preflight=await fetch(base+'/tracking/centrifugo/session',{method:'OPTIONS',
+      headers:{Origin:'https://localhost','Access-Control-Request-Method':'POST'}});
+    assert.equal(preflight.status,204);
+    const grant=await fetch(base+'/tracking/centrifugo/session',{method:'POST',
+      headers:{Origin:'https://safebus.kids',Authorization:'Bearer jwt.fake.signature','Content-Type':'application/json',Cookie:'do-not-forward'},
+      body:JSON.stringify({topics:[topic]})});
+    assert.equal(grant.status,200);
+    assert.equal(grant.headers.get('Access-Control-Allow-Origin'),'https://safebus.kids');
+    const token=(await grant.json()).token;
+    const connected=await fetch(base+'/tracking/centrifugo/stream',{method:'POST',
+      headers:{Origin:'https://localhost','Content-Type':'application/json'},body:JSON.stringify({token})});
+    assert.equal(connected.status,200);
+    await connected.text();
+    assert.deepEqual(calls.map(c=>c.url),[
+      'http://127.0.0.1:8092/healthz','http://172.30.253.2:8000/health',
+      'http://127.0.0.1:8092/tracking/centrifugo/session','http://172.30.253.2:8000/connection/uni_http_stream']);
+    assert.deepEqual(calls[2].headers,{Authorization:'Bearer jwt.fake.signature','Content-Type':'application/json'});
+    assert.deepEqual(calls[3].headers,{'Content-Type':'application/json'});
+    assert.deepEqual(JSON.parse(calls[3].body),{token});
+  }finally{
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+  }
 });

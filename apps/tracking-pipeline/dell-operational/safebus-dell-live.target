@@ -1,0 +1,7 @@
+[Unit]
+Description=SafeBus Dell live tracking
+Requires=safebus-dell-live-broker.service safebus-dell-live-gateway.service safebus-dell-live-relay.service safebus-dell-live-edge.service
+After=safebus-dell-live-edge.service
+
+[Install]
+WantedBy=multi-user.target

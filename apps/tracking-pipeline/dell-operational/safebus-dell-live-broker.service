@@ -1,0 +1,16 @@
+[Unit]
+Description=SafeBus isolated Valkey and Centrifugo delivery broker
+Requires=docker.service
+After=docker.service network-online.target
+PartOf=safebus-dell-live.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=TRACKING_RUNTIME=/etc/safebus-dell-live/broker
+ExecStartPre=/usr/bin/install -d -m 2750 -o 10001 -g 10001 /run/safebus-pipeline
+ExecStart=/usr/bin/docker --host unix:///var/run/docker.sock compose --env-file /dev/null -p safebus-dell-live -f /opt/safebus-dell-live/apps/tracking-pipeline/dell-operational/compose.yaml up -d --no-build
+ExecStop=/usr/bin/docker --host unix:///var/run/docker.sock compose --env-file /dev/null -p safebus-dell-live -f /opt/safebus-dell-live/apps/tracking-pipeline/dell-operational/compose.yaml down
+ExecStopPost=-/usr/bin/rmdir /run/safebus-pipeline
+TimeoutStartSec=180
+TimeoutStopSec=90
