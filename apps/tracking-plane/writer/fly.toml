@@ -1,0 +1,10 @@
+# Private batch writer. No public port; reachable only on the Fly private
+# network by the receiver machines.
+app = "safebus-writer"
+primary_region = "yyz"
+[env]
+  SAFEBUS_WRITER_BROKER = "http://broker.internal:8080"
+  SAFEBUS_WRITER_SUPABASE_URL = "https://ckrkfylsyihwouvesypm.supabase.co"
+[[vm]]
+  size = "shared-1x-1x"
+  memory = "1gb"

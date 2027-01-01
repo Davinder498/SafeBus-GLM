@@ -1,0 +1,7 @@
+# Ephemeral engine state + snapshot staging + generation registry. No disk:
+# all plane state is regenerable from the database and reconnects.
+app = "safebus-valkey"
+primary_region = "yyz"
+[[vm]]
+  size = "shared-1x-1x"
+  memory = "512mb"

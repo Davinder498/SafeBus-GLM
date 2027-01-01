@@ -1,0 +1,7 @@
+# Guardian connection broker. No public port: guardians stream through the
+# control gateway, which also issues the short-lived channel tokens.
+app = "safebus-centrifugo"
+primary_region = "yyz"
+[[vm]]
+  size = "shared-1x-2x"
+  memory = "2gb"
