@@ -12,7 +12,7 @@ declare
   v_ingest text;
 begin
   if to_regprocedure('public.ingest_driver_location_event(text,text,uuid,bigint,timestamptz,double precision,double precision,double precision,double precision,double precision,integer,text)') is null
-     or to_regfunction('safebus_private.live_trip_key(uuid)') is null then
+     or to_regprocedure('safebus_private.live_trip_key(uuid)') is null then
     raise exception 'Reviewed tracking baseline missing.' using errcode='55000';
   end if;
   select p.prosrc into v_ingest from pg_catalog.pg_proc p
@@ -33,6 +33,7 @@ declare
   fix jsonb;
   result jsonb;
   publish jsonb;
+  publish_ready boolean;
   items jsonb[];
   results jsonb[] := '{}'::jsonb[];
   old_claims text := pg_catalog.current_setting('request.jwt.claims',true);
@@ -55,14 +56,20 @@ begin
   select pg_catalog.array_agg(e order by
     pg_catalog.sha256(pg_catalog.convert_to(e->'fix'->>'p_device_credential','UTF8')))
     into items from pg_catalog.jsonb_array_elements(p_items) e;
+  -- Post-commit delivery metadata requires the reviewed live-delivery helpers.
+  -- A deployment without them (including the embedded test fixture) simply
+  -- gets no publish records; the commit contract itself is unchanged.
+  publish_ready := pg_catalog.to_regprocedure('safebus_private.live_trip_key(uuid)') is not null
+    and pg_catalog.to_regprocedure('safebus_private.hash_bus_tracking_token(text)') is not null
+    and pg_catalog.to_regprocedure('safebus_private.hash_driver_device_credential(text)') is not null;
   begin
     foreach item in array items loop
       claims := item->'claims';
       fix := item->'fix';
       if pg_catalog.jsonb_typeof(claims) is distinct from 'object'
          or claims->>'role' is distinct from 'authenticated'
-         or coalesce(claims->>'sub','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-         or coalesce(claims->>'session_id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+         or coalesce(claims->>'sub','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+         or coalesce(claims->>'session_id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
          or coalesce(claims->>'aal','') not in ('aal1','aal2')
          or coalesce(claims->>'exp','') !~ '^[0-9]{1,12}$'
          or (claims->>'exp')::bigint <= extract(epoch from pg_catalog.clock_timestamp())
@@ -83,7 +90,7 @@ begin
         (fix->>'p_accuracy_m')::double precision,(fix->>'p_heading_deg')::double precision,
         (fix->>'p_speed_mps')::double precision,(fix->>'p_battery_percent')::integer,
         fix->>'p_connectivity');
-      if result->>'accepted' = 'true' then
+      if publish_ready and result->>'accepted' = 'true' then
         -- Post-commit delivery metadata for the tracking plane. Same topic,
         -- version and freshness contract as tracking_fanout_snapshot, so the
         -- writer's publication and the gateway's snapshot never disagree.

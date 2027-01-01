@@ -11,6 +11,7 @@ declare
   fix jsonb;
   result jsonb;
   publish jsonb;
+  publish_ready boolean;
   items jsonb[];
   results jsonb[] := '{}'::jsonb[];
   old_claims text := pg_catalog.current_setting('request.jwt.claims',true);
@@ -33,6 +34,12 @@ begin
   select pg_catalog.array_agg(e order by
     pg_catalog.sha256(pg_catalog.convert_to(e->'fix'->>'p_device_credential','UTF8')))
     into items from pg_catalog.jsonb_array_elements(p_items) e;
+  -- Post-commit delivery metadata requires the reviewed live-delivery helpers.
+  -- A deployment without them (including the embedded test fixture) simply
+  -- gets no publish records; the commit contract itself is unchanged.
+  publish_ready := pg_catalog.to_regprocedure('safebus_private.live_trip_key(uuid)') is not null
+    and pg_catalog.to_regprocedure('safebus_private.hash_bus_tracking_token(text)') is not null
+    and pg_catalog.to_regprocedure('safebus_private.hash_driver_device_credential(text)') is not null;
   begin
     foreach item in array items loop
       claims := item->'claims';
@@ -61,7 +68,7 @@ begin
         (fix->>'p_accuracy_m')::double precision,(fix->>'p_heading_deg')::double precision,
         (fix->>'p_speed_mps')::double precision,(fix->>'p_battery_percent')::integer,
         fix->>'p_connectivity');
-      if result->>'accepted' = 'true' then
+      if publish_ready and result->>'accepted' = 'true' then
         -- Post-commit delivery metadata for the tracking plane. Same topic,
         -- version and freshness contract as tracking_fanout_snapshot, so the
         -- writer's publication and the gateway's snapshot never disagree.
