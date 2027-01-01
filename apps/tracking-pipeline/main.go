@@ -174,6 +174,20 @@ func (v valkeyState) complete(ctx context.Context, s Snapshot, b []byte) error {
 	return nil
 }
 
+func (v valkeyState) register(ctx context.Context, topic, channel string, ttl time.Duration) error {
+	return v.client.Set(ctx, genKey(topic), channel, ttl).Err()
+}
+func (v valkeyState) retire(ctx context.Context, topic string) error {
+	return v.client.Del(ctx, genKey(topic)).Err()
+}
+func (v valkeyState) current(ctx context.Context, topic string) (string, error) {
+	value, e := v.client.Get(ctx, genKey(topic)).Result()
+	if e == redis.Nil {
+		return "", nil
+	}
+	return value, e
+}
+
 type publisher interface {
 	publish(context.Context, Snapshot, []byte) error
 }
@@ -235,11 +249,71 @@ type broker struct {
 	slots   chan struct{}
 	stripes [256]sync.Mutex
 	now     func() time.Time
+	fly     bool
+	reg     generationStore
+}
+
+// The generation registry lives beside the snapshot cache in Valkey. The
+// private gateway registers a channel generation while an authorized audience
+// exists and retires it on any membership or access change. Keys expire so a
+// lost gateway can never leave a channel publishing indefinitely.
+type generationStore interface {
+	register(context.Context, string, string, time.Duration) error
+	retire(context.Context, string) error
+	current(context.Context, string) (string, error)
+}
+
+func genKey(topic string) string { return "safebus:plane:gen:" + topic }
+
+func (b *broker) generations(ctx context.Context, topic string) (string, error) {
+	if b.reg == nil {
+		return "", nil
+	}
+	return b.reg.current(ctx, topic)
+}
+
+func (b *broker) serveGeneration(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if r.URL.Path == "/internal/v1/generation" {
+		var body struct {
+			Topic   string `json:"topic"`
+			Channel string `json:"channel"`
+			Seconds int    `json:"seconds"`
+		}
+		if d.Decode(&body) != nil || d.Decode(new(any)) != io.EOF ||
+			!topicPattern.MatchString(body.Topic) || !channelPattern.MatchString(body.Channel) ||
+			!strings.HasPrefix(body.Channel, "safebus-guardian-"+strings.TrimPrefix(body.Topic, "safebus:bus:")+"-") ||
+			body.Seconds < 60 || body.Seconds > 900 {
+			w.WriteHeader(400)
+			return
+		}
+		if b.reg.register(r.Context(), body.Topic, body.Channel, time.Duration(body.Seconds)*time.Second) != nil {
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+		return
+	}
+	var body struct {
+		Topic string `json:"topic"`
+	}
+	if d.Decode(&body) != nil || d.Decode(new(any)) != io.EOF || !topicPattern.MatchString(body.Topic) {
+		w.WriteHeader(400)
+		return
+	}
+	if b.reg.retire(r.Context(), body.Topic) != nil {
+		w.WriteHeader(503)
+		return
+	}
+	w.WriteHeader(204)
 }
 
 func (b *broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if (r.URL.Path != "/internal/v1/snapshot" && r.URL.Path != "/internal/v1/disconnect") || r.URL.RawQuery != "" {
+	if (r.URL.Path != "/internal/v1/snapshot" && r.URL.Path != "/internal/v1/disconnect" &&
+		r.URL.Path != "/internal/v1/generation" && r.URL.Path != "/internal/v1/generation-retire") || r.URL.RawQuery != "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -249,6 +323,17 @@ func (b *broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Header.Get("Content-Type") != "application/json" {
 		w.WriteHeader(415)
+		return
+	}
+	// The generation registry is the control-plane bridge: only the private
+	// gateway may name a live channel generation, and only on this private
+	// listener. Publishes without a supplied channel resolve through it.
+	if r.URL.Path == "/internal/v1/generation" || r.URL.Path == "/internal/v1/generation-retire" {
+		if !b.fly {
+			w.WriteHeader(404)
+			return
+		}
+		b.serveGeneration(w, r)
 		return
 	}
 	select {
@@ -281,6 +366,21 @@ func (b *broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if d.Decode(&s) != nil || d.Decode(new(any)) != io.EOF || !valid(s, b.now()) {
 		w.WriteHeader(400)
 		return
+	}
+	// A channel-less snapshot must resolve the current gateway-registered
+	// generation. No live generation means no authorized audience: skip
+	// silently and stay fail-closed rather than publish anywhere.
+	if s.Channel == "" && b.fly {
+		generation, e := b.generations(r.Context(), s.Topic)
+		if e != nil {
+			w.WriteHeader(503)
+			return
+		}
+		if generation == "" {
+			w.WriteHeader(204)
+			return
+		}
+		s.Channel = generation
 	}
 	data, e := json.Marshal(s)
 	if e != nil {
@@ -319,14 +419,17 @@ func (b *broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type config struct {
-	ValkeyAddress    string `json:"valkey_address"`
-	CentrifugoAPIKey string `json:"centrifugo_api_key"`
+	ValkeyAddress     string `json:"valkey_address"`
+	CentrifugoAPIKey  string `json:"centrifugo_api_key"`
+	CentrifugoAddress string `json:"centrifugo_address,omitempty"`
 }
 
 func run() error {
-	// Explicit pilot-only mode. No production configuration or overrides.
-	if os.Getenv("SAFEBUS_PIPELINE_MODE") != "isolated-pilot" {
-		return errors.New("pilot mode required")
+	// Explicit mode gate: the Dell pilot or the Fly tracking plane. No
+	// production configuration or overrides outside these reviewed shapes.
+	mode := os.Getenv("SAFEBUS_PIPELINE_MODE")
+	if mode != "isolated-pilot" && mode != "fly" {
+		return errors.New("pilot or fly mode required")
 	}
 	cfgData, e := os.ReadFile("/run/secrets/pipeline.json")
 	if e != nil {
@@ -336,8 +439,16 @@ func run() error {
 	if json.Unmarshal(cfgData, &cfg) != nil || len(cfg.CentrifugoAPIKey) < 32 {
 		return errors.New("invalid configuration")
 	}
+	centrifugoAddress := cfg.CentrifugoAddress
+	if centrifugoAddress == "" {
+		centrifugoAddress = "http://centrifugo:8000/api/publish"
+	}
+	if !strings.HasPrefix(centrifugoAddress, "http://") || !strings.HasSuffix(centrifugoAddress, "/api/publish") {
+		return errors.New("invalid publish address")
+	}
 	opt, e := redis.ParseURL(cfg.ValkeyAddress)
-	if e != nil || opt.Addr != "valkey:6379" || len(opt.Password) < 32 || opt.DB != 0 || opt.TLSConfig != nil {
+	if e != nil || (opt.Addr != "valkey:6379" && opt.Addr != "valkey.internal:6379") ||
+		len(opt.Password) < 32 || opt.DB != 0 || opt.TLSConfig != nil {
 		return errors.New("invalid private cache address")
 	}
 	opt.DialTimeout = 500 * time.Millisecond
@@ -353,23 +464,36 @@ func run() error {
 	if e != nil {
 		return errors.New("cache unavailable")
 	}
-	sock := "/run/safebus-pipeline/gateway.sock"
-	fi, e := os.Stat(filepath.Dir(sock))
-	if e != nil || !fi.IsDir() || fi.Mode().Perm()&0007 != 0 {
-		return errors.New("private socket directory required")
-	}
-	if _, e = os.Lstat(sock); !os.IsNotExist(e) {
-		return errors.New("socket path occupied")
-	}
-	listener, e := net.Listen("unix", sock)
-	if e != nil {
-		return errors.New("private listener failed")
+	// Fly machines speak to each other over the encrypted private network, so
+	// the broker listens on TCP there; the Dell pilot keeps its unix socket.
+	var listener net.Listener
+	if os.Getenv("SAFEBUS_BROKER_LISTEN") == "tcp" {
+		if mode != "fly" {
+			return errors.New("tcp listener requires fly mode")
+		}
+		listener, e = net.Listen("tcp", ":8080")
+		if e != nil {
+			return errors.New("private listener failed")
+		}
+	} else {
+		sock := "/run/safebus-pipeline/gateway.sock"
+		fi, e := os.Stat(filepath.Dir(sock))
+		if e != nil || !fi.IsDir() || fi.Mode().Perm()&0007 != 0 {
+			return errors.New("private socket directory required")
+		}
+		if _, e = os.Lstat(sock); !os.IsNotExist(e) {
+			return errors.New("socket path occupied")
+		}
+		listener, e = net.Listen("unix", sock)
+		if e != nil {
+			return errors.New("private listener failed")
+		}
+		if os.Chmod(sock, 0660) != nil {
+			return errors.New("socket permissions failed")
+		}
 	}
 	defer listener.Close()
-	if os.Chmod(sock, 0660) != nil {
-		return errors.New("socket permissions failed")
-	}
-	h := &broker{state: valkeyState{vk}, out: centrifugo{"http://centrifugo:8000/api/publish", cfg.CentrifugoAPIKey, &http.Client{
+	h := &broker{state: valkeyState{vk}, fly: mode == "fly", reg: valkeyState{vk}, out: centrifugo{centrifugoAddress, cfg.CentrifugoAPIKey, &http.Client{
 		Timeout: 800 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{MaxIdleConnsPerHost: 32, MaxConnsPerHost: 32},
 	}}, slots: make(chan struct{}, 64), now: time.Now}
