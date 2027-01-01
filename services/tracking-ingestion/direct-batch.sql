@@ -10,6 +10,7 @@ declare
   claims jsonb;
   fix jsonb;
   result jsonb;
+  publish jsonb;
   items jsonb[];
   results jsonb[] := '{}'::jsonb[];
   old_claims text := pg_catalog.current_setting('request.jwt.claims',true);
@@ -38,8 +39,8 @@ begin
       fix := item->'fix';
       if pg_catalog.jsonb_typeof(claims) is distinct from 'object'
          or claims->>'role' is distinct from 'authenticated'
-         or coalesce(claims->>'sub','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-         or coalesce(claims->>'session_id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+         or coalesce(claims->>'sub','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+         or coalesce(claims->>'session_id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
          or coalesce(claims->>'aal','') not in ('aal1','aal2')
          or coalesce(claims->>'exp','') !~ '^[0-9]{1,12}$'
          or (claims->>'exp')::bigint <= extract(epoch from pg_catalog.clock_timestamp())
@@ -60,6 +61,35 @@ begin
         (fix->>'p_accuracy_m')::double precision,(fix->>'p_heading_deg')::double precision,
         (fix->>'p_speed_mps')::double precision,(fix->>'p_battery_percent')::integer,
         fix->>'p_connectivity');
+      if result->>'accepted' = 'true' then
+        -- Post-commit delivery metadata for the tracking plane. Same topic,
+        -- version and freshness contract as tracking_fanout_snapshot, so the
+        -- writer's publication and the gateway's snapshot never disagree.
+        select pg_catalog.jsonb_build_object(
+          'topic','safebus:bus:'||safebus_private.live_trip_key(dt.id),
+          'busNumber',b.bus_number,
+          'tripStatus',case when dt.status in ('active','paused') then dt.status::text else 'inactive' end,
+          'version',greatest(
+            coalesce((extract(epoch from loc.updated_at)*1000000)::bigint,0),
+            coalesce((extract(epoch from dt.updated_at)*1000000)::bigint,0),
+            coalesce((extract(epoch from loc.recorded_at)*1000)::bigint,1)),
+          'locationState',case when dt.status in ('active','paused')
+            and loc.recorded_at >= pg_catalog.now()-interval '2 minutes'
+            and loc.recorded_at <= pg_catalog.now()+interval '2 minutes' then 'fresh' else 'stale' end)
+        into publish
+        from public.bus_tracking_sessions s
+        join public.driver_tracking_devices d on d.id=s.device_id
+        join public.driver_trips dt on dt.id=s.driver_trip_id
+        join public.buses b on b.id=dt.bus_id and b.tenant_id=dt.tenant_id
+        left join public.driver_trip_current_locations loc on loc.driver_trip_id=dt.id
+          and loc.tenant_id=dt.tenant_id and loc.driver_id=dt.driver_id
+          and loc.bus_id=dt.bus_id and loc.route_id=dt.route_id
+        where s.session_token_hash=safebus_private.hash_bus_tracking_token(fix->>'p_tracking_token')
+          and d.credential_hash=safebus_private.hash_driver_device_credential(fix->>'p_device_credential');
+        if publish is not null and publish->>'busNumber' is not null then
+          result := result||pg_catalog.jsonb_build_object('publish',publish);
+        end if;
+      end if;
       results := pg_catalog.array_append(results,pg_catalog.jsonb_build_object('id',item->>'id','status',200,'body',result));
     end loop;
   exception when insufficient_privilege then
