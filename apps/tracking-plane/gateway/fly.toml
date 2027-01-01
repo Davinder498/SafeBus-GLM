@@ -1,0 +1,30 @@
+# Public control gateway: session issuance + stream proxy + health.
+app = "safebus-gateway"
+primary_region = "yyz"
+[env]
+  SAFEBUS_GATEWAY_SUPABASE_URL = "https://ckrkfylsyihwouvesypm.supabase.co"
+  SAFEBUS_GATEWAY_BROKER = "http://broker.internal:8080"
+  SAFEBUS_GATEWAY_CENTRIFUGO = "http://centrifugo.internal:8000"
+[[services]]
+  internal_port = 8080
+  protocol = "tcp"
+  force_https = true
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+  [services.concurrency]
+    type = "connections"
+    soft_limit = 480
+    hard_limit = 500
+  [[services.http_checks]]
+    interval = "10s"
+    timeout = "2s"
+    method = "get"
+    path = "/tracking/healthz"
+    protocol = "http"
+[[vm]]
+  size = "shared-1x-1x"
+  memory = "1gb"

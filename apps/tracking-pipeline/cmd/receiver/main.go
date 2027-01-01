@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"regexp"
@@ -31,6 +32,7 @@ const (
 )
 
 var bearerPattern = regexp.MustCompile("^Bearer [A-Za-z0-9._~-]+$")
+var writerHostPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*\.[a-z0-9-]+(:[0-9]{1,5})?$`)
 
 type item struct {
 	Bearer string          `json:"bearer"`
@@ -53,14 +55,17 @@ type job struct {
 type batchWriter interface {
 	commit(context.Context, []item) ([]outcome, error)
 }
-type privateWriter struct{ client *http.Client }
+type privateWriter struct {
+	client *http.Client
+	base   string
+}
 
 func (w privateWriter) commit(ctx context.Context, items []item) ([]outcome, error) {
 	data, err := json.Marshal(items)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", "http://writer/internal/v1/gps-batch", bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, "POST", w.base+"/internal/v1/gps-batch", bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
@@ -243,8 +248,9 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 func run() error {
-	if os.Getenv("SAFEBUS_INGRESS_MODE") != "isolated-pilot" {
-		return errors.New("isolated pilot required")
+	mode := os.Getenv("SAFEBUS_INGRESS_MODE")
+	if mode != "isolated-pilot" && mode != "fly" {
+		return errors.New("isolated pilot or fly mode required")
 	}
 	// Refuse credentials, including accidental deployment environment leakage.
 	for _, kv := range os.Environ() {
@@ -256,12 +262,24 @@ func run() error {
 		}
 	}
 	dialer := &net.Dialer{Timeout: time.Second}
-	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	writerBase := "http://writer"
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "unix", "/run/safebus-ingress/writer.sock")
-	}, MaxConnsPerHost: workers, MaxIdleConnsPerHost: workers, IdleConnTimeout: 30 * time.Second}
+	}
+	if endpoint := os.Getenv("SAFEBUS_WRITER_ENDPOINT"); endpoint != "" {
+		parsed, err := url.Parse(endpoint)
+		if err != nil || parsed.Scheme != "http" || parsed.User != nil ||
+			parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
+			!writerHostPattern.MatchString(parsed.Host) {
+			return errors.New("invalid writer endpoint")
+		}
+		writerBase = parsed.String()
+		dial = dialer.DialContext
+	}
+	tr := &http.Transport{DialContext: dial, MaxConnsPerHost: workers, MaxIdleConnsPerHost: workers, IdleConnTimeout: 30 * time.Second}
 	defer tr.CloseIdleConnections()
 	r := newReceiver(privateWriter{&http.Client{Transport: tr, Timeout: 5 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}})
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, writerBase})
 	defer r.close()
 	// No published port in the compose overlay; the reviewed public edge is off.
 	srv := &http.Server{Addr: ":8088", Handler: r, ReadHeaderTimeout: time.Second, ReadTimeout: 5 * time.Second,

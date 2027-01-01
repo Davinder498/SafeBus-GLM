@@ -1,0 +1,10 @@
+# Private snapshot broker: Valkey staging + Centrifugo publication + the
+# gateway generation registry. No public port.
+app = "safebus-broker"
+primary_region = "yyz"
+[env]
+  SAFEBUS_PIPELINE_MODE = "fly"
+  SAFEBUS_BROKER_LISTEN = "tcp"
+[[vm]]
+  size = "shared-1x-1x"
+  memory = "1gb"

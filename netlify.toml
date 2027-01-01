@@ -32,6 +32,15 @@
 [functions."production-health-scheduled"]
   schedule = "11,26,41,56 * * * *"
 
+# Driver GPS uploads for batch-route Android builds: proxy the fixed ingest
+# path to the Fly receiver (credential-free Go ingress). Pilot-scale volumes
+# only; the production cutover moves this to a dedicated hostname on Fly.
+[[redirects]]
+  from = "/tracking/v2/location"
+  to = "https://safebus-receiver.fly.dev/tracking/v2/location"
+  status = 200
+  force = true
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
