@@ -1,0 +1,123 @@
+name: Deploy Fly tracking plane
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: Full 40-character reviewed commit SHA
+        required: true
+      service:
+        description: Service to deploy (all deploys the plane in dependency order)
+        type: choice
+        options: [all, valkey, centrifugo, broker, writer, receiver, gateway]
+        default: all
+      confirmation:
+        description: Type RELEASE_FLY
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fly-release
+  cancel-in-progress: false
+
+env:
+  # The owner sets these once as repository variables. FLYCTL_VERSION is the
+  # release tag from https://github.com/superfly/flyctl/releases (without the
+  # leading v). FLYCTL_SHA256, when set, is the linux-amd64 tarball checksum
+  # and is verified before any deploy.
+  FLYCTL_VERSION: ${{ vars.FLYCTL_VERSION }}
+  FLYCTL_SHA256: ${{ vars.FLYCTL_SHA256 }}
+
+jobs:
+  release:
+    if: inputs.confirmation == 'RELEASE_FLY'
+    name: Human-approved Fly tracking plane deploy
+    runs-on: ubuntu-latest
+    environment: fly-production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.git_ref }}
+      - name: Resolve approved release SHA
+        env:
+          REQUESTED_SHA: ${{ inputs.git_ref }}
+        run: |
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          test "$REQUESTED_SHA" = "$ACTUAL_SHA"
+          printf '%s' "$ACTUAL_SHA" | grep -Eq '^[a-f0-9]{40}$'
+          echo "SAFEBUS_RELEASE_SHA=$ACTUAL_SHA" >> "$GITHUB_ENV"
+      - name: Validate service selection and required deploy tokens
+        env:
+          SERVICE: ${{ inputs.service }}
+          FLY_API_TOKEN_VALKEY: ${{ secrets.FLY_API_TOKEN_VALKEY }}
+          FLY_API_TOKEN_CENTRIFUGO: ${{ secrets.FLY_API_TOKEN_CENTRIFUGO }}
+          FLY_API_TOKEN_BROKER: ${{ secrets.FLY_API_TOKEN_BROKER }}
+          FLY_API_TOKEN_WRITER: ${{ secrets.FLY_API_TOKEN_WRITER }}
+          FLY_API_TOKEN_RECEIVER: ${{ secrets.FLY_API_TOKEN_RECEIVER }}
+          FLY_API_TOKEN_GATEWAY: ${{ secrets.FLY_API_TOKEN_GATEWAY }}
+        run: |
+          set -eu
+          printf '%s' "$SERVICE" | grep -Eq '^(all|valkey|centrifugo|broker|writer|receiver|gateway)$'
+          if [ "$SERVICE" = all ]; then
+            SERVICES="valkey centrifugo broker writer receiver gateway"
+          else
+            SERVICES="$SERVICE"
+          fi
+          for svc in $SERVICES; do
+            var="FLY_API_TOKEN_$(printf '%s' "$svc" | tr '[:lower:]' '[:upper:]')"
+            if [ -z "${!var}" ]; then
+              echo "Missing GitHub secret $var for safebus-$svc." >&2
+              exit 1
+            fi
+          done
+          echo "SAFEBUS_FLY_SERVICES=$SERVICES" >> "$GITHUB_ENV"
+      - name: Install pinned flyctl
+        run: |
+          set -eu
+          if [ -z "${FLYCTL_VERSION}" ]; then
+            echo "Set the repository variable FLYCTL_VERSION to a flyctl release tag from https://github.com/superfly/flyctl/releases (without the leading v)." >&2
+            exit 1
+          fi
+          TARBALL="flyctl_${FLYCTL_VERSION}_Linux_x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$TARBALL" \
+            "https://github.com/superfly/flyctl/releases/download/v${FLYCTL_VERSION}/${TARBALL}"
+          OBSERVED="$(sha256sum "$RUNNER_TEMP/$TARBALL" | cut -d' ' -f1)"
+          echo "flyctl ${FLYCTL_VERSION} linux-amd64 sha256: ${OBSERVED}"
+          if [ -n "${FLYCTL_SHA256}" ]; then
+            printf '%s  %s\n' "$FLYCTL_SHA256" "$RUNNER_TEMP/$TARBALL" | sha256sum -c -
+          else
+            echo "FLYCTL_SHA256 variable is not set; the observed checksum above is recorded for review." >&2
+          fi
+          mkdir -p "$RUNNER_TEMP/fly-bin"
+          tar -xzf "$RUNNER_TEMP/$TARBALL" -C "$RUNNER_TEMP/fly-bin"
+          FLYCTL="$RUNNER_TEMP/fly-bin/flyctl"
+          test -x "$FLYCTL"
+          echo "SAFEBUS_FLYCTL=$FLYCTL" >> "$GITHUB_ENV"
+      - name: Deploy services in dependency order
+        env:
+          FLY_API_TOKEN_VALKEY: ${{ secrets.FLY_API_TOKEN_VALKEY }}
+          FLY_API_TOKEN_CENTRIFUGO: ${{ secrets.FLY_API_TOKEN_CENTRIFUGO }}
+          FLY_API_TOKEN_BROKER: ${{ secrets.FLY_API_TOKEN_BROKER }}
+          FLY_API_TOKEN_WRITER: ${{ secrets.FLY_API_TOKEN_WRITER }}
+          FLY_API_TOKEN_RECEIVER: ${{ secrets.FLY_API_TOKEN_RECEIVER }}
+          FLY_API_TOKEN_GATEWAY: ${{ secrets.FLY_API_TOKEN_GATEWAY }}
+        run: |
+          set -eu
+          for svc in $SAFEBUS_FLY_SERVICES; do
+            echo "=== Deploying safebus-$svc from $SAFEBUS_RELEASE_SHA ==="
+            token_var="FLY_API_TOKEN_$(printf '%s' "$svc" | tr '[:lower:]' '[:upper:]')"
+            export FLY_API_TOKEN="${!token_var}"
+            "$SAFEBUS_FLYCTL" deploy --config "apps/tracking-plane/${svc}/fly.toml" --strategy rolling
+            "$SAFEBUS_FLYCTL" status --app "safebus-$svc"
+          done
+          echo "Deployed: $SAFEBUS_FLY_SERVICES at $SAFEBUS_RELEASE_SHA"
+      - name: Deployment summary
+        run: |
+          {
+            echo "## Fly tracking plane deployment"
+            echo "- Release SHA: \`$SAFEBUS_RELEASE_SHA\`"
+            echo "- Services: $SAFEBUS_FLY_SERVICES"
+            echo "- flyctl: ${FLYCTL_VERSION}"
+          } >> "$GITHUB_STEP_SUMMARY"

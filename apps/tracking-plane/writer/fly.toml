@@ -2,6 +2,9 @@
 # network by the receiver machines.
 app = "safebus-writer"
 primary_region = "yyz"
+[build]
+  # Build context is the repository root.
+  dockerfile = "apps/tracking-plane/writer/Dockerfile"
 [env]
   SAFEBUS_WRITER_BROKER = "http://broker.internal:8080"
   SAFEBUS_WRITER_SUPABASE_URL = "https://ckrkfylsyihwouvesypm.supabase.co"

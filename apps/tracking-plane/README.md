@@ -90,11 +90,20 @@ Build context for every Dockerfile is the **repository root**.
    - `fly secrets set -a safebus-gateway SAFEBUS_GATEWAY_DSN=… SAFEBUS_GATEWAY_SIGNING_KEY=… SAFEBUS_GATEWAY_DATABASE_CA_PEM=… SAFEBUS_GATEWAY_PUBLISHABLE_KEY=…`
    - Pilot only: add `SAFEBUS_GATEWAY_INTEGRATION_SCOPE_DIR` and mount the
      protected integration scope for the authorized 1-bus/50-guardian run.
-6. **Deploy order** (dependencies first):
-   valkey → centrifugo → broker → writer → receiver → gateway.
-   `fly deploy --config apps/tracking-plane/<svc>/fly.toml` per service
-   (first deploys build from the repo root; CI wires this into the protected
-   release workflow afterwards).
+6. **Deploy through the protected workflow, never a personal machine**:
+   `Actions → Deploy Fly tracking plane → Run workflow` on the reviewed main
+   SHA with `service=all` (deploys valkey → centrifugo → broker → writer →
+   receiver → gateway in dependency order, from the repo-root build context).
+   One-time GitHub setup for that workflow:
+   - create the `fly-production` environment with a required reviewer;
+   - add per-app deploy tokens as secrets `FLY_API_TOKEN_{VALKEY,CENTRIFUGO,
+     BROKER,WRITER,RECEIVER,GATEWAY}` (`fly tokens create deploy -a <app>`);
+   - set the repository variable `FLYCTL_VERSION` (release tag from
+     superfly/flyctl, without the leading `v`), optionally `FLYCTL_SHA256`
+     (verified when set) and `GO_LINUX_TARBALL_SHA256` (Go CI fallback).
+   First deploy only: set machine counts explicitly — `fly scale count 1`
+   per app is the pilot baseline; **valkey must stay at exactly 1 machine**
+   (no replication configured; more would silently split state).
 7. **DNS**: point `tracking.safebus.kids` (CNAME) at `safebus-gateway.fly.dev`.
    Driver uploads already proxy through Netlify (`netlify.toml`) to
    `safebus-receiver.fly.dev` for batch-route builds; the production cutover

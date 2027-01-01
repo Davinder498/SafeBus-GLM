@@ -2,7 +2,8 @@
 app = "safebus-receiver"
 primary_region = "yyz"
 [build]
-  dockerfile = "Dockerfile"
+  # Build context is the repository root.
+  dockerfile = "apps/tracking-plane/receiver/Dockerfile"
 [env]
   SAFEBUS_INGRESS_MODE = "fly"
   SAFEBUS_WRITER_ENDPOINT = "http://writer.internal:8080"
@@ -20,9 +21,5 @@ primary_region = "yyz"
     type = "requests"
     soft_limit = 1800
     hard_limit = 2000
-  [[services.http_checks]]
-    interval = "10s"
-    timeout = "2s"
-    method = "get"
-    path = "/"
-    protocol = "http"
+  # No http_checks: the receiver answers 404 on every path except the GPS
+  # POST route, so a GET probe would read as unhealthy. TCP checks only.

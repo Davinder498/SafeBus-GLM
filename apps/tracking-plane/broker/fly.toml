@@ -2,6 +2,9 @@
 # gateway generation registry. No public port.
 app = "safebus-broker"
 primary_region = "yyz"
+[build]
+  # Build context is the repository root.
+  dockerfile = "apps/tracking-plane/broker/Dockerfile"
 [env]
   SAFEBUS_PIPELINE_MODE = "fly"
   SAFEBUS_BROKER_LISTEN = "tcp"

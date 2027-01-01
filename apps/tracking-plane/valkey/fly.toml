@@ -2,6 +2,9 @@
 # all plane state is regenerable from the database and reconnects.
 app = "safebus-valkey"
 primary_region = "yyz"
+[build]
+  # Build context is the repository root.
+  dockerfile = "apps/tracking-plane/valkey/Dockerfile"
 [[vm]]
   size = "shared-1x-1x"
   memory = "512mb"

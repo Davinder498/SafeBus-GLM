@@ -185,6 +185,49 @@ jobs:
           test "$SCOPE_RESULT" = success
           [[ "$FULL_ANDROID" = true || "$FULL_ANDROID" = false ]]
 
+  go-tracking-pipeline:
+    name: Go build and tests
+    runs-on: ubuntu-latest
+    env:
+      GO_LINUX_TARBALL_SHA256: ${{ vars.GO_LINUX_TARBALL_SHA256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Resolve a Go toolchain that satisfies go.mod
+        run: |
+          set -eu
+          cd apps/tracking-pipeline
+          REQUIRED="$(awk '/^go [0-9]/{print $2; exit}' go.mod)"
+          CURRENT="$(go version 2>/dev/null | awk '{print $3}' | sed 's/^go//')"
+          if [ -n "${CURRENT:-}" ] && [ "$(printf '%s\n%s\n' "$REQUIRED" "$CURRENT" | sort -V | head -n1)" = "$REQUIRED" ]; then
+            echo "Runner Go $CURRENT satisfies go.mod (>= $REQUIRED)"
+            exit 0
+          fi
+          echo "Runner Go ${CURRENT:-none} does not satisfy go.mod ($REQUIRED); installing the pinned official toolchain."
+          if [ -z "${GO_LINUX_TARBALL_SHA256:-}" ]; then
+            echo "Set the repository variable GO_LINUX_TARBALL_SHA256 to the official go${REQUIRED}.linux-amd64.tar.gz checksum from https://go.dev/dl/" >&2
+            exit 1
+          fi
+          TARBALL="go${REQUIRED}.linux-amd64.tar.gz"
+          curl -fsSLO "https://go.dev/dl/${TARBALL}"
+          printf '%s  %s\n' "$GO_LINUX_TARBALL_SHA256" "$TARBALL" | sha256sum -c -
+          sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf "$TARBALL"
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+      - name: Require gofmt-clean sources
+        run: |
+          set -eu
+          cd apps/tracking-pipeline
+          UNFORMATTED="$(gofmt -l .)"
+          if [ -n "$UNFORMATTED" ]; then
+            printf 'These files require gofmt:\n%s\n' "$UNFORMATTED" >&2
+            exit 1
+          fi
+      - run: go vet ./...
+        working-directory: apps/tracking-pipeline
+      - run: go build ./...
+        working-directory: apps/tracking-pipeline
+      - run: go test ./...
+        working-directory: apps/tracking-pipeline
+
   migration-verification:
     name: Migration verification
     runs-on: ubuntu-latest

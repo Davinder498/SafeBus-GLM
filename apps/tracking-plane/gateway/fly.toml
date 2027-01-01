@@ -1,6 +1,9 @@
 # Public control gateway: session issuance + stream proxy + health.
 app = "safebus-gateway"
 primary_region = "yyz"
+[build]
+  # Build context is the repository root.
+  dockerfile = "apps/tracking-plane/gateway/Dockerfile"
 [env]
   SAFEBUS_GATEWAY_SUPABASE_URL = "https://ckrkfylsyihwouvesypm.supabase.co"
   SAFEBUS_GATEWAY_BROKER = "http://broker.internal:8080"

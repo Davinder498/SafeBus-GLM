@@ -2,6 +2,9 @@
 # control gateway, which also issues the short-lived channel tokens.
 app = "safebus-centrifugo"
 primary_region = "yyz"
+[build]
+  # Build context is the repository root.
+  dockerfile = "apps/tracking-plane/centrifugo/Dockerfile"
 [[vm]]
   size = "shared-1x-2x"
   memory = "2gb"
