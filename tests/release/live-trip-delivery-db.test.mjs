@@ -342,3 +342,70 @@ test('actual forward migration installs after the shared progress and fanout pre
   );
   gateway.close();
 });
+
+test('committed fix metadata uses the same private progress as the guardian snapshot', async (t) => {
+  const db = await fixture(t);
+  // Scope: real batch wrapper, joins and live_line_metrics. The native ingest
+  // outcome is controlled here; its independent acceptance/RLS tests remain.
+  await db.exec(`
+    create table public.driver_tracking_devices(id uuid primary key,tenant_id uuid,driver_id uuid,credential_hash text);
+    create table public.bus_tracking_sessions(device_id uuid,tenant_id uuid,driver_id uuid,bus_id uuid,driver_trip_id uuid,session_token_hash text);
+    create function safebus_private.hash_bus_tracking_token(text) returns text language sql immutable as $$ select $1 $$;
+    create function safebus_private.hash_driver_device_credential(text) returns text language sql immutable as $$ select $1 $$;
+    create function public.ingest_driver_location_event(text,text,uuid,bigint,timestamptz,double precision,double precision,double precision,double precision,double precision,integer,text)
+      returns jsonb language sql as $$
+        select current_setting('test.ingest_result',false)::jsonb
+        where safebus_private.hash_driver_device_credential($2) is not null
+      $$;
+    insert into public.driver_tracking_devices values ('${id(750)}','${id(1)}','${id(2)}','fixture-device');
+    insert into public.bus_tracking_sessions values ('${id(750)}','${id(1)}','${id(2)}','${id(3)}','${id(6)}','fixture-token');
+  `);
+  await db.exec(await fs.readFile('supabase/migrations/pending/20270101000000_fly_tracking_plane.sql', 'utf8'));
+  await db.exec(await fs.readFile('supabase/migrations/pending/20270102000000_tracking_plane_committed_progress.sql', 'utf8'));
+  const claim = { ...token(id(100)), session_id: id(751) };
+  const accepted = { accepted: true, duplicate: false, stopTracking: false };
+  const committedAt = async () => (await db.query(
+    'select recorded_at::text as stamp from public.driver_trip_current_locations where driver_trip_id=$1', [id(6)],
+  )).rows[0].stamp;
+  const call = async (outcome, stamp) => {
+    await db.query("select set_config('test.ingest_result',$1,false)", [JSON.stringify(outcome)]);
+    const result = await db.query('select safebus_private.ingest_verified_driver_location_batch($1::jsonb) as result',
+      [JSON.stringify([{ id: 'synthetic-fix', claims: claim, fix: {
+        p_tracking_token: 'fixture-token', p_device_credential: 'fixture-device',
+        p_event_id: id(752), p_sequence: 12, p_recorded_at: stamp,
+        // Deliberately different request position: only committed row may be published.
+        p_latitude: 40, p_longitude: -100, p_accuracy_m: 8, p_connectivity: 'wifi',
+      } }])]);
+    assert.equal(result.rows[0].result[0].status, 200);
+    return result.rows[0].result[0].body;
+  };
+  const stamp = await committedAt();
+  const body = await call(accepted, stamp);
+  const read = await snapshot(db);
+  assert.ok(body.publish);
+  assert.equal(body.publish.latitude, read.latitude);
+  assert.equal(body.publish.longitude, read.longitude);
+  assert.equal(body.publish.locationState, 'fresh');
+  assert.equal(body.publish.version, read.version);
+  assert.deepEqual(body.publish.progress, read.progress);
+  assert.equal(body.publish.progress.stops.length, 3);
+  assert.equal(JSON.stringify(body.publish).includes(id(102)), false);
+  for (const ignored of [{...accepted, duplicate: true}, {...accepted, stopTracking: true}, {...accepted, accepted: false}]) {
+    assert.equal((await call(ignored, stamp)).publish, undefined);
+  }
+  assert.equal((await call(accepted, '2000-01-01T00:00:00Z')).publish, undefined);
+  await db.exec("update public.driver_trip_current_locations set recorded_at=now()+interval '30 seconds'");
+  const invalid = (await call(accepted, await committedAt())).publish;
+  assert.equal(invalid.locationState, 'invalid');
+  assert.equal(invalid.latitude, null);
+  assert.equal(invalid.longitude, null);
+  assert.equal(invalid.progress, null);
+  await db.exec("update public.driver_trip_current_locations set recorded_at=now()-interval '3 minutes'");
+  const stale = (await call(accepted, await committedAt())).publish;
+  assert.equal(stale.locationState, 'stale');
+  assert.equal(stale.progress, null);
+  const privileges = await db.query(`select
+    has_function_privilege('authenticated','safebus_private.ingest_verified_driver_location_batch(jsonb)','execute') as client,
+    has_function_privilege('safebus_gps_receiver','safebus_private.ingest_verified_driver_location_batch(jsonb)','execute') as writer`);
+  assert.deepEqual(privileges.rows[0], { client: false, writer: true });
+});

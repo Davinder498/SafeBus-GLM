@@ -8,7 +8,7 @@ import pg from 'pg';
 import { createPrivateGpsWriter } from '../../../tracking-receiver/private-writer.mjs';
 import { receiverDatabaseRoleAllowed } from '../../../tracking-receiver/database-role.mjs';
 import { createSupabaseClaimsVerifier, createDirectBatchWriter } from '../../../services/tracking-ingestion/direct-batch.mjs';
-import { createPublishQueue, snapshotFromFix } from './publish.mjs';
+import { createPublishQueue, forwardCommittedBatch } from './publish.mjs';
 
 const productionProject = 'ckrkfylsyihwouvesypm';
 
@@ -71,15 +71,7 @@ async function start() {
   const receiver = createPrivateGpsWriter({
     verify: createSupabaseClaimsVerifier({ auth, issuer: config.url + '/auth/v1' }),
     write: async items => {
-      const committed = await commit(items);
-      if (committed instanceof Map) {
-        for (const item of items) {
-          const outcome = committed.get(item.id);
-          if (outcome?.status === 200 && outcome.body?.publish)
-            queue.offer(item.fix, outcome.body.publish);
-        }
-      }
-      return committed;
+      return forwardCommittedBatch(await commit(items), queue);
     },
   });
   const listening = new Promise(resolve => receiver.server.once('listening', resolve));
