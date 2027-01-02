@@ -227,6 +227,9 @@ jobs:
         working-directory: apps/tracking-pipeline
       - run: go test ./...
         working-directory: apps/tracking-pipeline
+      - name: Two-node Centrifugo publication version protocol
+        timeout-minutes: 5
+        run: bash tests/release/centrifugo-publication-version.sh
 
   migration-verification:
     name: Migration verification
