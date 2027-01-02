@@ -230,6 +230,9 @@ jobs:
       - name: Two-node Centrifugo publication version protocol
         timeout-minutes: 5
         run: bash tests/release/centrifugo-publication-version.sh
+      - name: Pinned Centrifugo direct guardian connect protocol
+        timeout-minutes: 5
+        run: bash tests/release/centrifugo-direct-connect.sh
 
   migration-verification:
     name: Migration verification
