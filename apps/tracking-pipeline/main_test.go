@@ -89,6 +89,10 @@ func TestPublisher(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&q) != nil || len(q["data"]) == 0 || len(q["idempotency_key"]) == 0 {
 				t.Error("bad publication")
 			}
+			var v uint64
+			if json.Unmarshal(q["version"], &v) != nil || v != uint64(s.Version)*2 {
+				t.Error("missing or invalid Centrifugo publication version")
+			}
 			w.Write([]byte(tc.body))
 		}))
 		p := centrifugo{h.URL + "/api/publish", "secret", h.Client()}
@@ -114,5 +118,21 @@ func TestInactiveSnapshotClearsLocation(t *testing.T) {
 	s.TripStatus = "active"
 	if valid(s, now) {
 		t.Fatal("inconsistent active and inactive state")
+	}
+}
+
+func TestPublicationVersion(t *testing.T) {
+	fresh := fixture(time.Now())
+	stale := fresh
+	stale.LocationState = "stale"
+	newest := fresh
+	newest.Version++
+	if !(publicationVersion(fresh) < publicationVersion(stale) &&
+		publicationVersion(stale) < publicationVersion(newest)) {
+		t.Fatal("equal-version coordinate-free transition must sort before the next committed fix")
+	}
+	fresh.Version = 9007199254740991
+	if publicationVersion(fresh) != 18014398509481982 {
+		t.Fatal("publication version lost integer precision")
 	}
 }

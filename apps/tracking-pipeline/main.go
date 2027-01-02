@@ -126,7 +126,10 @@ if v then
       if redis.call('HGET',KEYS[1],'pending')=='1' then return 1 end
       return 0
     end
-    if redis.call('HGET',KEYS[1],'state')~='fresh' and ARGV[3]=='fresh' then return 0 end
+    -- The only permitted equal-version state change is once from fresh
+    -- to coordinate-free. In particular a differing fresh payload cannot
+    -- replace the accepted coordinates for the same committed version.
+    if redis.call('HGET',KEYS[1],'state')~='fresh' or ARGV[3]=='fresh' then return 0 end
   end
 end
 redis.call('HSET',KEYS[1],'version',ARGV[1],'payload',ARGV[2],'state',ARGV[3],'pending','1')
@@ -196,6 +199,19 @@ type centrifugo struct {
 	http          *http.Client
 }
 
+// Centrifugo's history-backed version check is performed at publication,
+// unlike the earlier Valkey stage check which precedes the HTTP request.
+// Reserve a second ordinal for a coordinate-free correction at the same
+// database version: once stale, a same-version fresh snapshot cannot return.
+// The validated signed version fits safely in uint64 after doubling.
+func publicationVersion(s Snapshot) uint64 {
+	version := uint64(s.Version) * 2
+	if s.LocationState != "fresh" {
+		version++
+	}
+	return version
+}
+
 func (c centrifugo) publish(ctx context.Context, s Snapshot, b []byte) error {
 	sum := sha256.Sum256(b)
 	// A guardian generation is supplied only by the private authorization gateway.
@@ -203,7 +219,8 @@ func (c centrifugo) publish(ctx context.Context, s Snapshot, b []byte) error {
 		Channel        string          `json:"channel"`
 		Data           json.RawMessage `json:"data"`
 		IdempotencyKey string          `json:"idempotency_key"`
-	}{channelFor(s), b, hex.EncodeToString(sum[:])})
+		Version        uint64          `json:"version"`
+	}{channelFor(s), b, hex.EncodeToString(sum[:]), publicationVersion(s)})
 	if err != nil {
 		return err
 	}
