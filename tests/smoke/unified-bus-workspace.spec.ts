@@ -1082,6 +1082,9 @@ test.describe('unified bus workspace', () => {
   });
 
   test('assigns, updates, and removes students through the bus roster', async ({ page }) => {
+    // This scenario edits a current service and then assigns students to it.
+    // Keep its 2026 service dates valid regardless of when CI runs.
+    await page.clock.setFixedTime(new Date('2026-10-01T18:00:00Z'));
     await mockBusWorkspace(page);
     await page.goto(`/admin/buses/${busId}?tab=routes`);
 
