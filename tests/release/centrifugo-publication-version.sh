@@ -65,7 +65,9 @@ for node in (first, second):
         try:
             api(node, "info", {})
             break
-        except (URLError, TimeoutError):
+        # Docker can expose its port slightly before Centrifugo listens.
+        # Retry only during the bounded readiness probe, never the assertions.
+        except (URLError, ConnectionError, TimeoutError):
             if attempt == 59:
                 raise
             time.sleep(0.5)
