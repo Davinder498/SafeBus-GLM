@@ -11,7 +11,9 @@ case "$url" in
   redis://:*@valkey.internal:6379) ;;
   *) echo "invalid valkey address" >&2; exit 1 ;;
 esac
-config=$(mktemp /tmp/safebus-centrifugo.XXXXXX)
+# Centrifugo selects its config parser from the filename extension.
+config_dir=$(mktemp -d /tmp/safebus-centrifugo.XXXXXX)
+config="$config_dir/config.json"
 cat > "$config" <<JSON
 {
   "http_server": {"port": 8000},
