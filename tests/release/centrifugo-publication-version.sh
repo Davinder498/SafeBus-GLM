@@ -13,8 +13,10 @@ second="$scope-second"
 cleanup() {
   local status=$?
   if (( status != 0 )); then
-    docker logs "$first" 2>/dev/null || true
-    docker logs "$second" 2>/dev/null || true
+    for node in "$first" "$second" "$cache"; do
+      docker inspect --format '{{json .State}}' "$node" || true
+      docker logs "$node" || true
+    done
   fi
   docker rm -f "$first" "$second" "$cache" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
@@ -28,15 +30,17 @@ docker run -d --name "$cache" --network "$network" --network-alias valkey.intern
   valkey/valkey:8.1.13-alpine valkey-server --requirepass fixture-cache-only --save "" --appendonly no >/dev/null
 docker build --file apps/tracking-plane/centrifugo/Dockerfile --tag "$image" .
 for node in "$first" "$second"; do
-  docker run -d --name "$node" --network "$network" --publish 127.0.0.1::8000 \
+  docker run -d --name "$node" --network "$network" --publish 127.0.0.1:0:8000 \
     -e SAFEBUS_VALKEY_URL=redis://:fixture-cache-only@valkey.internal:6379 \
     -e SAFEBUS_CENTRIFUGO_TOKEN_KEY=fixture-only-not-a-production-signing-key \
     -e SAFEBUS_CENTRIFUGO_API_KEY=fixture-only-not-a-production-api-key \
     "$image" >/dev/null
 done
 
-FIRST="http://$(docker port "$first" 8000/tcp)" \
-SECOND="http://$(docker port "$second" 8000/tcp)" python3 - <<'PY'
+first_address=$(docker port "$first" 8000/tcp)
+second_address=$(docker port "$second" 8000/tcp)
+test -n "$first_address" && test -n "$second_address"
+FIRST="http://$first_address" SECOND="http://$second_address" python3 - <<'PY'
 import json
 import os
 import time
